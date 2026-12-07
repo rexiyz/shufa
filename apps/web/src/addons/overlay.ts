@@ -5,7 +5,6 @@
  * 默认展开，横向两列，停靠在「顶部工具栏之下、纸张之上」的空白带；
  * 拖标题栏可挪到任意位置（收起成小胶囊后也能拖），位置会记住。
  */
-import { randomCommonChar } from './common-chars';
 import { state, saveState, DEFAULT_TOP } from './state';
 
 const CSS = `
@@ -49,7 +48,7 @@ export interface Overlay {
   refresh(): void;
 }
 
-export function mountOverlay(onChange: () => void): Overlay {
+export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay {
   const style = document.createElement('style');
   style.textContent = CSS;
   document.head.appendChild(style);
@@ -57,7 +56,7 @@ export function mountOverlay(onChange: () => void): Overlay {
   const box = document.createElement('div');
   box.id = 'hanmo-addons';
   box.innerHTML = `
-    <div class="ha-head" title="拖标题栏可挪到任意空白处（收起后也能拖），位置会记住">
+    <div class="ha-head" title="拖标题栏可挪到任意空白处（收起后也能拖），位置会记住；点「换」＝换字 + 铺一张干净新纸">
       <b>练字外挂</b>
       <button class="ha-icon" id="ha-reset" title="放回默认空白位置">↺ 归位</button>
       <span id="ha-toggle">收起 ▾</span>
@@ -73,7 +72,7 @@ export function mountOverlay(onChange: () => void): Overlay {
           <label><input type="checkbox" id="ha-cb"> 字帖</label>
           <span class="ha-char" id="ha-char"></span>
           <input type="text" id="ha-input" maxlength="1" placeholder="字">
-          <button id="ha-next" title="换一个常用字">换</button>
+          <button id="ha-next" title="换一个常用字，并铺一张干净的新纸">换</button>
         </div>
         <div class="ha-item">
           <label>浓度</label><input type="range" id="ha-op" min="0.06" max="0.7" step="0.01">
@@ -171,7 +170,11 @@ export function mountOverlay(onChange: () => void): Overlay {
   $<HTMLInputElement>('ha-op').addEventListener('input', e => { state.opacity = +(e.target as HTMLInputElement).value; changed(); });
   $<HTMLSelectElement>('ha-density').addEventListener('change', e => { state.density = +(e.target as HTMLSelectElement).value; changed(); });
   $<HTMLInputElement>('ha-auto').addEventListener('change', e => { state.autoNew = (e.target as HTMLInputElement).checked; changed(); });
-  $<HTMLButtonElement>('ha-next').addEventListener('click', () => { state.char = randomCommonChar(state.char); changed(); });
+  $<HTMLButtonElement>('ha-next').addEventListener('click', () => {
+    // 换字 + 换一张干净的新纸（清掉上一张的字迹），由 install.ts 统一处理。
+    if (onNext) onNext();
+    else changed();
+  });
   $<HTMLInputElement>('ha-input').addEventListener('change', e => {
     const v = (e.target as HTMLInputElement).value.trim().slice(0, 1);
     if (v) { state.char = v; changed(); }

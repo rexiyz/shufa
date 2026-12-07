@@ -15,6 +15,7 @@ import { applyGlyphCopybook, removeGlyphCopybook } from './copybook';
 import { randomCommonChar } from './common-chars';
 import { mountOverlay } from './overlay';
 import { state, saveState } from './state';
+import { installDefaults, steadyState } from './defaults';
 
 type Desk = any;
 
@@ -57,7 +58,30 @@ function onDesk(desk: Desk) {
 
 let overlay: ReturnType<typeof mountOverlay> | null = null;
 
+/**
+ * 浮层「换」：换一个常用字，同时铺一张干净的新纸。
+ * 换纸复用原版 Desk.changeSheet(() => paper.clearSheet())（就是「换一张新纸」按钮的动作，
+ * 带揉纸动画、会重置撤销栈），只清墨层；字帖底图不受影响，随后 applyAll 贴上新字。
+ */
+export function nextCharWithNewSheet() {
+  state.char = randomCommonChar(state.char);
+  saveState();
+  overlay?.refresh();
+
+  const desk = liveDesk();
+  if (desk && !desk.disposed) {
+    try {
+      desk.changeSheet(() => desk.paper.clearSheet());
+    } catch {
+      // 上游若改了私有方法名，退化为直接清纸，功能不丢。
+      try { desk.paper.clearSheet(); } catch { /* 播放中不允许清，忽略 */ }
+    }
+  }
+  applyAll();
+}
+
 export function installAddons() {
+  installDefaults(); // 必须早于 new App() / new DeskSession()
   const proto = App.prototype as any;
   const originalShowDesk = proto.showDesk;
   if (typeof originalShowDesk === 'function' && !proto.__hanmoAddonsShowDesk) {
@@ -72,13 +96,14 @@ export function installAddons() {
     console.warn('[练字外挂] 没找到 App.showDesk，外挂未接线；原库升级后请检查入口。');
   }
 
-  overlay = mountOverlay(() => applyAll());
+  overlay = mountOverlay(() => applyAll(), nextCharWithNewSheet);
 
-  // 调试用：控制台里可以直接改状态、换字。
+  // 调试用：控制台里可以直接改状态、换字换纸、看默认笔感。
   (window as any).hanmoAddons = {
     state,
     apply: () => applyAll(),
-    nextChar: () => { state.char = randomCommonChar(state.char); saveState(); overlay?.refresh(); applyAll(); },
+    nextChar: nextCharWithNewSheet,
+    steady: steadyState,
     desk: () => liveDesk(),
   };
 }

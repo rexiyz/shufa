@@ -75,3 +75,20 @@ git rebase main                   # 同样最多是 main.ts 两行 import，保�
 浏览器内自检可看 `window.__hanmoIPad5Compat`。
 真机上建议再开一次「大雪」样例：它带逐帧雪特效，A9 上仍会吃力，
 属于可预期的性能边界，不是兼容 bug。
+
+## 与 main 共用的新默认（2026-12-08）
+
+本分支已 cherry-pick 了 main 上的 `31b7d06`，所以两个分支默认完全一致：
+
+- 纸：**洒金红宣**（`sajin`）
+- 压感：**最沉稳**（0）；防抖：**最强**（1）
+- 浮层「换」＝换字 **+ 铺一张干净的新纸**
+
+升级时要保留的清单因此变成 4 处（前两行是 import，后两行是默认纸）：
+
+1. `apps/web/src/main.ts` → `import './addons/install';`
+2. `apps/web/src/main.ts` → `import './compat';`
+3. `packages/core/src/models.ts` → `defaultSheet()` 里 `paperID: 'sajin'`
+4. `apps/web/src/app.ts` → `store.create('试笔', 'sajin', ...)`
+
+详见 `apps/web/src/addons/README.md`。
