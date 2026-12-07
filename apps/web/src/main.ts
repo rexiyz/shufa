@@ -1,3 +1,4 @@
+import './compat'; // iPad 第五代 / iPadOS 16 Safari 兼容层（必须最先执行；独立目录，升级友好）
 import { App } from './app';
 import { setupEmbed } from './embed';
 import './styles.css';

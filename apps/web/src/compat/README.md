@@ -1,0 +1,77 @@
+# 兼容分支 `ipad5-compat` · 升级指南
+
+## 先回答那个问题：以后拉原库最新版，会不会破坏这个分支？
+
+**不会。** 分支不会被删、不会被覆盖（我们只 push 新分支，不 force push），
+冲突面被压到了 `apps/web/src/main.ts` 的**两行 import**，半分钟就能解决。
+
+原因是这个仓库被刻意分成三层，上游永远碰不到：
+
+| 层 | 内容 | 上游会不会改 |
+|---|---|---|
+| 上游基线 | `6c64247` 的全部文件 | 会（这是我们要跟的） |
+| 外挂 `addons/` | 满墨 + 随机字帖，`main.ts` 一行 `import './addons/install'` | 不会 |
+| 兼容 `compat/` | 本目录，`main.ts` 一行 `import './compat'` | 不会 |
+
+兼容层**没有 import 任何原版模块，也没有被任何原版模块 import**；
+`packages/`、`apps/web/src/desk/`、`app.ts`、shader、构建脚本全部一行未改。
+它只是在 `new App(canvas)` 之前往全局补了几个 Safari 缺的 API，
+运行时包装，不改类、不改函数签名。
+
+## 上游出新版时的标准动作
+
+```bash
+# 1. main：纯上游 + 外挂，先跟上原库
+git checkout main
+git fetch upstream
+git rebase upstream/main          # 冲突最多在 main.ts 的那一行 import，保留即可
+
+# 2. 兼容分支：rebase 到新的 main 上
+git checkout ipad5-compat
+git rebase main                   # 同样最多是 main.ts 两行 import，保留两行
+
+# 3. 验证并推送（令牌已存好，不用再登 GitHub）
+./gh_push.sh ipad5-compat
+```
+
+`git rebase` 不会丢分支历史；兼容层的 commit 会自动重放到新基线上。
+
+## 什么情况下需要动 `compat/`
+
+只有当上游**开始使用新的、Safari 16.4+ 才有 Web API** 时，才在
+`polyfills.ts` 里补一条（同现有写法：先检测原生实现，没有再补）。
+常见候选：`ResizeObserver`、`Array.prototype.at`、`Object.hasOwn`、
+`CanvasRenderingContext2D.reset`、`marker-segment` 等。
+
+如果上游把 `createContext` 或 `pixelRatio` 整个重写了，`webgl.ts` /
+`low-power.ts` 的运行时包装可能**静默失效**（不会崩，只是老设备上又变卡或白屏），
+真机复测一遍即可，改动的仍然只是 `compat/` 里的文件。
+
+## 这个分支具体补了什么
+
+针对 iPad 第五代（A9，iPadOS 16 Safari）：
+
+1. **WebGL2 白屏**（最关键）：原版 `createContext` 强查
+   `EXT_color_buffer_float`，而 iOS WebKit 只保证 16 位半浮点，
+   老设备上只上报 `EXT_color_buffer_half_float`。本项目所有 FBO 都是
+   `RGBA16F/RG16F/R16F`，本来就是半浮点，所以这条门禁判错了扩展名。
+   `webgl.ts` 运行时包一层 `getContext`，让门禁在缺 32 位扩展时接受半浮点扩展；
+   FBO 的 `checkFramebufferStatus` 仍照常校验。
+2. **`roundRect()`**：Safari 16.4 才有，原版 6 处调用（笔头、橡皮、笺纸格子、画廊卡片）。
+3. **`OffscreenCanvas`**：Safari 16.2–16.6 只是部分支持，2D 可能拿不到 context；
+   实测不可用就关掉它，让原版走 `HTMLCanvasElement`。
+4. **`createImageBitmap` 的 `premultiplyAlpha` 选项**：Safari on iOS 17 才支持，
+   老版本忽略或抛错时降级为无选项解码（字帖是透明底+不透明字，视觉无差）。
+5. **`crypto.randomUUID` / `structuredClone`**：补齐纯数据兜底。
+6. **像素比 2 → 1**：A9 上像素量降到 1/4，笔触按 cm 布局，手感不变；
+   `?fullfx` 可关掉降级。
+7. `-webkit-backdrop-filter`：外挂浮层在 iOS Safari 上需要前缀。
+
+新设备上一律走浏览器原生实现，行为与 `main` 完全一致。
+
+## 验证
+
+`pnpm typecheck`（三个包）、`pnpm --filter @hanmo/web build` 均通过；
+浏览器内自检可看 `window.__hanmoIPad5Compat`。
+真机上建议再开一次「大雪」样例：它带逐帧雪特效，A9 上仍会吃力，
+属于可预期的性能边界，不是兼容 bug。
