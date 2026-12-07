@@ -239,7 +239,7 @@ export interface SheetSpec {
 export const SHEET_SIZE = { min: 10, max: 300 };
 
 export const defaultSheet = (): SheetSpec => ({
-  paperID: 'sheng',
+  paperID: 'sajin', // 默认洒金红宣（练习默认沉稳纸面）；升级原库时保留这一行
   widthCM: 46,
   heightCM: 34,
   guide: { style: 'mi', rows: 4, cols: 6, margin: 0.06, fit: 'square', autoRows: true, gap: 0 },

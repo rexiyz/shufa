@@ -87,7 +87,7 @@ export class App {
     void store.ready.then(() => {
       this.loaded = true;
       if (q.has('desk') || q.has('demo')) {
-        const work = store.works[0] ?? store.create('试笔', 'sheng', PAPER_SIZES[1], { ...defaultGuide(), style: 'mi' });
+        const work = store.works[0] ?? store.create('试笔', 'sajin', PAPER_SIZES[1], { ...defaultGuide(), style: 'mi' });
         this.showDesk(work);
       }
       this.invalidate();
