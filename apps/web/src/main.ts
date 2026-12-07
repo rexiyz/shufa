@@ -1,6 +1,7 @@
 import { App } from './app';
 import { setupEmbed } from './embed';
 import './styles.css';
+import './addons/install'; // 练字外挂：满墨 + 随机常用字临摹（独立目录，升级原库时保留即可）
 
 const canvas = document.createElement('canvas');
 canvas.className = 'stage';

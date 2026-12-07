@@ -1,0 +1,86 @@
+/**
+ * 外挂唯一接线点：只在入口被 import 一次。
+ *
+ * 全程运行时包装，不改原版任何一行逻辑：
+ *   - 包一层 App.showDesk，拿到当前书桌；
+ *   - 等原版 load() 把纸铺好之后，再挂上满墨与字帖
+ *     （load 会重置 copybook，必须等它完成）；
+ *   - 浮层开关变化时对当前书桌重新应用。
+ *
+ * 原库升级时：保留整个 addons/ 目录，并把入口那行 import 加回去即可。
+ */
+import { App } from '../app';
+import { applyFullInk } from './full-ink';
+import { applyGlyphCopybook, removeGlyphCopybook } from './copybook';
+import { randomCommonChar } from './common-chars';
+import { mountOverlay } from './overlay';
+import { state, saveState } from './state';
+
+type Desk = any;
+
+let currentDesk: Desk | null = null;
+
+function liveDesk(): Desk | null {
+  return currentDesk && !currentDesk.disposed ? currentDesk : null;
+}
+
+/** 对当前书桌重新应用全部外挂。 */
+export function applyAll(desk: Desk | null = liveDesk()) {
+  if (!desk || desk.disposed) return;
+  applyFullInk(desk);
+  if (state.copybook) applyGlyphCopybook(desk);
+  else removeGlyphCopybook(desk);
+}
+
+function afterLoaded(desk: Desk, tries = 0) {
+  if (desk.disposed) return;
+  if (desk.loaded || tries > 200) {
+    applyAll(desk);
+    // 存档里自带字帖时，原版的 showCopybook 是异步的，可能稍后覆盖图片；补一次。
+    window.setTimeout(() => applyAll(desk), 420);
+    return;
+  }
+  window.setTimeout(() => afterLoaded(desk, tries + 1), 30);
+}
+
+function onDesk(desk: Desk) {
+  currentDesk = desk;
+  if (state.autoNew && state.copybook) {
+    state.char = randomCommonChar(state.char);
+    saveState();
+    overlay?.refresh();
+  }
+  // 满墨不必等纸铺好
+  applyFullInk(desk);
+  afterLoaded(desk);
+}
+
+let overlay: ReturnType<typeof mountOverlay> | null = null;
+
+export function installAddons() {
+  const proto = App.prototype as any;
+  const originalShowDesk = proto.showDesk;
+  if (typeof originalShowDesk === 'function' && !proto.__hanmoAddonsShowDesk) {
+    proto.showDesk = function (work: unknown) {
+      const result = originalShowDesk.call(this, work);
+      const desk = (this as any).desk;
+      if (desk) onDesk(desk);
+      return result;
+    };
+    proto.__hanmoAddonsShowDesk = true;
+  } else {
+    console.warn('[练字外挂] 没找到 App.showDesk，外挂未接线；原库升级后请检查入口。');
+  }
+
+  overlay = mountOverlay(() => applyAll());
+
+  // 调试用：控制台里可以直接改状态、换字。
+  (window as any).hanmoAddons = {
+    state,
+    apply: () => applyAll(),
+    nextChar: () => { state.char = randomCommonChar(state.char); saveState(); overlay?.refresh(); applyAll(); },
+    desk: () => liveDesk(),
+  };
+}
+
+installAddons();
