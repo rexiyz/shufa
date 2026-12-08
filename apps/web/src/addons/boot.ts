@@ -456,6 +456,10 @@ registerSampler(() => {
 /** 抓一帧贴到 DOM 图片层。rAF 内优先，定时器只作「没有新帧」时的兜底。 */
 function captureFrame(fromRAF: boolean, force = false) {
   if (!mirrorEnabled() || !mirrorCanvas || !mirrorImg) return;
+  // 图 1/3 的设备诊断：L3 放弃每 600ms 一条，从 40s 持续到 128s（上百次），
+  // 每次都 dispatchEvent(resize) 逼原版重画 —— 这就是「反复刷新 / 很卡」的直接来源。
+  // 判过「宿主无像素」之后就彻底静止；只有用户点「镜像」按钮（force）才重试。
+  if (boot.mirror === 'empty' && !force) return;
   const now = performance.now();
   // 关键修复：上一版定时器在 rAF 外读到空缓冲后仍更新 lastShot，把节流占掉，
   // 于是真机上唯一能读到像素的「rAF 内、绘制刚结束」那次读取被跳过 → 永远抽样 0%。
@@ -495,16 +499,20 @@ function captureFrame(fromRAF: boolean, force = false) {
     }
 
     if (!url) {
-      // L3：两条抽样都没画面。加合成层 CSS，并请原版重画（App 监听 resize → invalidate）。
+      // L3：两条抽样都没画面。最多请原版重画 2 次，然后彻底静止。
       applyCompositingHack();
-      if (redrawTries < 6) {
+      if (redrawTries < 2) {
         redrawTries++;
         window.dispatchEvent(new Event('resize'));
         boot.mirror = 'pending';
       } else {
         boot.mirror = 'empty';
-        boot.error = g.lit > 0 ? 'GPU有像素但canvas读不回' : 'GPU 缓冲无像素（宿主未执行绘制）';
-        dlog('L3 放弃：' + boot.error);
+        // 真实 load 异常比「宿主没像素」更有价值：三份诊断都指向
+        // TypeError + desk.loaded=false，别把它覆盖掉。
+        if (!(boot as any).loadFailed) {
+          boot.error = g.lit > 0 ? 'GPU有像素但canvas读不回' : 'GPU 缓冲无像素（宿主未执行绘制）';
+        }
+        dlog('L3 停止重试（不再 dispatch resize）· ' + boot.error);
       }
       return;
     }
@@ -551,12 +559,11 @@ function registerMirrorCanvas(canvas: HTMLCanvasElement) {
   sampleCanvas.width = 32;
   sampleCanvas.height = 32;
 
-  // 上一版卡在「镜像启动中」的原因：这里直到 1.2s 后才注册，
-  // 而原版按需渲染，注册前的几帧全被跳过、注册后又没有新帧 → 永远 pending。
-  // 现在立刻抓一次，并用独立定时器兜底，完全不依赖 rAF 是否继续。
+  // 立刻抓两次出首图；之后 1.2s 一次只作兜底（empty 后回调直接 return）。
+  // 不再 300ms 轮询：诊断里上百次「L3 放弃」就是它造成的卡顿与刷新感。
   window.setTimeout(() => captureFrame(false, true), 50);
   window.setTimeout(() => captureFrame(false, true), 450);
-  window.setInterval(() => captureFrame(false), 300);
+  window.setInterval(() => captureFrame(false), 1200);
 }
 
 /** 只计数 + 在回调刚画完时顺手抓帧（写字时镜像更跟手），不改原版任何行为。 */

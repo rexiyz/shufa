@@ -10,6 +10,7 @@
  * 原库升级时：保留整个 addons/ 目录，并把入口那行 import 加回去即可。
  */
 import { App } from '../app';
+import { DeskScreen } from '../desk/desk';
 import { applyFullInk } from './full-ink';
 import { applyGlyphCopybook, removeGlyphCopybook } from './copybook';
 import { randomCommonChar } from './common-chars';
@@ -44,6 +45,53 @@ function afterLoaded(desk: Desk, tries = 0) {
     return;
   }
   window.setTimeout(() => afterLoaded(desk, tries + 1), 30);
+}
+
+/**
+ * iPadOS 16 / Safari 16 上真正导致黑屏的地方（三份设备诊断一致）：
+ *   `desk.load()` 里 `Promise.all([loadInk, loadFine, loadRecording, loadCopybook])`
+ *   只要其中一个抛 `TypeError: Type error`，整个 load 就 reject，
+ *   `paper.layOut()` 不执行、`loaded` 永远是 false，渲染循环画的是空帧。
+ *   —— 与 WebGL / GPU / 宿主合成层都无关（离屏自检三台都是红色 255,0,0,255）。
+ *
+ * 这里在运行时包一层：**不复制、不修改原版 load 的任何一行**。
+ * 成功时原样透传；失败时把真实堆栈写进诊断，然后降级铺一张空纸，
+ * 让纸、格线、砚台、毛笔、桌面立刻画出来。外挂的字帖随后照常贴上。
+ */
+function hardenDeskLoad() {
+  const proto = DeskScreen.prototype as any;
+  if (proto.__shufaLoadHarden || typeof proto.load !== 'function') return;
+  proto.__shufaLoadHarden = true;
+  const orig = proto.load;
+
+  proto.load = async function (this: any, ...args: any[]) {
+    try {
+      return await orig.apply(this, args);
+    } catch (e) {
+      const err = e as Error;
+      const msg = String((err && err.message) || e);
+      const stack = String((err && err.stack) || '').replace(/\s+/g, ' ').slice(0, 320);
+      dlog(`load 失败 ${msg} | ${stack}`);
+      const b = (window as any).__hanmoBoot;
+      if (b) { b.error = `${msg} | ${stack}`; b.loadFailed = msg; }
+      console.error('[shufa] desk.load failed:', e);
+
+      if (this.disposed) return;
+      // 降级：丢掉读不出来的存档数据，铺一张干净空纸。
+      // 参数是原版 paper.layOut 的签名，不依赖任何内部私有字段。
+      try {
+        const art = this.artwork;
+        this.paper.layOut(art.widthCM, art.heightCM, null, null, null);
+        this.paper.setCopybook(art.copybook ?? null);
+        this.loaded = true;
+        this.hooks.invalidate();
+        dlog('降级铺纸成功 · 空纸已出，原版渲染恢复');
+        if (b) b.loadRecovered = true;
+      } catch (e2) {
+        dlog('降级铺纸也失败 ' + String(e2).slice(0, 160));
+      }
+    }
+  };
 }
 
 function onDesk(desk: Desk) {
@@ -88,6 +136,7 @@ export function nextCharWithNewSheet() {
 
 export function installAddons() {
   installDefaults(); // 必须早于 new App() / new DeskSession()
+  hardenDeskLoad();  // 必须早于第一次 desk.load()
   const proto = App.prototype as any;
   const originalShowDesk = proto.showDesk;
   if (typeof originalShowDesk === 'function' && !proto.__hanmoAddonsShowDesk) {

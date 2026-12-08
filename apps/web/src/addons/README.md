@@ -8,6 +8,39 @@
 - **换**：浮层「换」＝换一个常用字 **+ 铺一张干净的新纸**（复用原版换纸动画，清掉上一张墨迹）。
 - 满墨、随机常用字半透明临摹、浮层可拖动等保持原样。
 
+## 2026-12-08 六次修复：真凶是 `desk.load()` 被一个 `TypeError` 打断
+
+三份设备诊断（iPad 16.7.16 元宝内嵌 WKWebView ×2、Mac 真 Safari 16.6.2 ×1）一致：
+
+- `WebGL2=true · lost=false · err=0 NO_ERROR`，离屏 GPU 自检 **红色 255,0,0,255 正常**
+- 主画布 `2D 0% / GPU 0%`，`FBO=默认framebuffer`，`mirror=off` 的真 Safari 同样黑
+- 事件：`书桌打开 · 纸 sajin · 已加载=false`，启动错误 **`TypeError: Type error`**
+- `L3 放弃` 每 600ms 一条，从 40s 持续到 128s（上百次）
+
+两个完全不同的宿主都 0% → **不是宿主不合成 WebGL 图层，是应用根本没画出那一帧**。
+前面几轮的 DOM 镜像 / `translateZ(0)` / resize 重画全在做无用功。
+
+真正原因：`DeskScreen.load()` 用
+`Promise.all([loadInk, loadFine, loadRecording, loadCopybook])`，
+Safari 16.x 上任一子任务抛 `TypeError: Type error`（存档解压 / 解码），
+整个 `load()` reject → `paper.layOut()` 不执行、`loaded` 永为 false → 渲染循环画空帧。
+
+**修法（`addons/install.ts`，不改原版任何一行）**：运行时包一层 `DeskScreen.prototype.load`。
+- 成功原样透传；
+- 失败把 `e.stack` 写进 `dlog` / `window.__hanmoBoot.error`，浮层与「⚙ 诊断」直接可见；
+- 然后**降级铺一张干净空纸**（`paper.layOut(w,h,null,null,null)` + `loaded=true` + `invalidate`），
+  纸、格线、砚台、毛笔、桌面立刻出现，外挂字帖随后照常贴。
+
+**同时停掉卡顿源**：L3 判过 `empty` 后彻底静止（不再 `dispatchEvent(resize)` 逼原版重画）、
+重画上限 6→2、轮询 300ms→1200ms。诊断里的上百次重试不会再出现。
+
+验证（故障注入让 `desk.load()` 的 Promise.all 首项 reject `TypeError('Type error')`）：
+- 内嵌 WKWebView：`loadFailed="Type error"` → `loadRecovered=true`、`loaded=true`、
+  `2D100%/GPU100%`、字帖在、0 报错
+- **真 Safari（`mirror=off`、完全不跑镜像）**：同样 `loadRecovered=true`、`loaded=true`、0 报错
+  → 证明修的是根因，与镜像无关
+- 正常环境回归：`loaded=true`、像素 100%、L3 次数 1、无 resize 风暴
+
 ## 2026-12-08 二次修复：iPad5「只有外挂、没有原版」
 
 真机（iPad 第 5 代 / iPadOS 16.7.16）反馈：浮层在，原版画布一片空白。

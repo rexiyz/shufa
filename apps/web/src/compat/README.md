@@ -11,6 +11,15 @@
 > 需要让新设备也能看到效果时，改 `main` 的外挂即可，不要把本分支的代码 cherry-pick 回去。
 > 两份预览也分开：`hanmo-addons.html`（main，新设备用）/ `hanmo-ipad5.html`（本分支，iPad5 与内嵌预览用）。
 
+## 2026-12-08 六次修复：黑屏真凶不在渲染层
+
+三份设备诊断证明 GPU / WebGL2 / 上下文都正常（离屏红色读回 255,0,0,255），
+真正原因是 `DeskScreen.load()` 的 `Promise.all` 被 `TypeError: Type error` 打断，
+`loaded` 永为 false、纸没铺出来。修复在 `addons/install.ts` 的运行时包装：
+失败时记录堆栈并降级铺空纸；L3 无限重试风暴同步停掉。
+**前几轮的 DOM 帧镜像对「load 失败」型黑屏无效**，保留只为确实不合成图层的宿主，
+且已降频到 1.2s、判空后静止。详见 `addons/README.md`「六次修复」。
+
 ## 先回答那个问题：以后拉原库最新版，会不会破坏这个分支？
 
 **不会。** 分支不会被删、不会被覆盖（我们只 push 新分支，不 force push），

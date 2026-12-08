@@ -321,6 +321,14 @@ export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay
     } else if (b.phase === 'failed') {
       text = `原版未启动：${b.error || '未知错误'} · ${detail}`;
       bad = true;
+    } else if ((b as any).loadFailed && !(b as any).loadRecovered) {
+      // 三份诊断一致：`TypeError: Type error` 打断 desk.load()。
+      // 别再用「画布无像素」把真凶盖掉，直接写出来。
+      text = `load 失败 · ${(b as any).loadFailed} · 点⚙诊断看堆栈 · ${detail}`;
+      bad = true;
+    } else if ((b as any).loadRecovered && mirroring && b.mirror === 'empty') {
+      text = `存档已跳过 · 空纸已铺出 · ${detail} · 点⚙诊断`;
+      bad = false;
     } else if (mirroring && b.mirror === 'empty') {
       text = `画布无像素 · ${samp} · ${b.mirrorMode} · 点⚙诊断截图给我 · ${secs}s`;
       bad = true;
