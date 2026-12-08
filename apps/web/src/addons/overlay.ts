@@ -62,7 +62,7 @@ function kernelLabel(): string {
   const host = /Safari/.test(ua) && !/(?:CriOS|FxiOS|EdgiOS|QQBrowser|MicroMessenger)/.test(ua)
     ? 'Safari' : /AppleWebKit/.test(ua) ? '内嵌WebView' : '其他内核';
   const browser = chrome ? `Chrome ${chrome}` : safari ? `Safari ${safari}` : '无Version';
-  const sys = os ? (device === 'Android' ? ' Android ' : ' iOS ') + os.replace(/_/g, '.') : '';
+  const sys = os ? (device === 'Android' ? ' ' : ' iOS ') + os.replace(/_/g, '.') : '';
   return `${device}${sys} · WebKit ${wk || '—'} · ${browser} · ${host} · 原版直出`;
 }
 
