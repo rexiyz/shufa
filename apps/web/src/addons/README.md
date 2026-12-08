@@ -1,193 +1,50 @@
-# 练字外挂 · 默认与升级清单
+# 练字外挂 · `main`（干净版）
 
-最新版（含 `ipad5-compat` 分支）的默认手感：
+> **分支分工（重要）**
+> - **`main` = 上游最新版 + 外挂，仅此而已。** 不含任何兼容层、WebGL 补丁、
+>   DOM 镜像、GPU 读回、像素抽样、启动定时器。新设备（iPhone / iPad 新系统 /
+>   桌面浏览器）请用这个分支，与原版性能完全一致。
+> - **`ipad5-compat`** = `main` + `apps/web/src/compat/` 全套兼容层 + 启动兜底 +
+>   DOM 帧镜像 + 设备诊断。**只给 iPad 第五代 / iPadOS 16 / 第三方内嵌预览用**，
+>   因为它要不断读回画布，会明显拖慢本来流畅的设备。
 
-- **纸**：洒金红宣（`sajin`）—— 熟宣加工、吸墨 0.1、最沉稳，喜庆题字用。
-- **压感**：最沉稳（灵敏度 `0`，笔面板滑块最左「沉稳」）。
-- **防抖**：最强（`1`，滑块最右「强」），低通滤波时间常数 0.11s，手抖基本看不出。
-- **换**：浮层「换」＝换一个常用字 **+ 铺一张干净的新纸**（复用原版换纸动画，清掉上一张墨迹）。
-- 满墨、随机常用字半透明临摹、浮层可拖动等保持原样。
+之前把兼容层同步进 `main` 是错误决定，已撤销：`main` 回到 `31b7d06` 的干净结构
+（上游 `6c64247` + 9 个 `addons/` 文件 + 3 处一行改动），只额外保留
+「浮层靠左半透明」和一行纯字符串内核标识。
 
-## 2026-12-08 二次修复：iPad5「只有外挂、没有原版」
+## 这个分支有什么
 
-真机（iPad 第 5 代 / iPadOS 16.7.16）反馈：浮层在，原版画布一片空白。
-根因**不是外挂**：原版 `ArtworkStore` 构造时立刻 `indexedDB.open(...)`，
-老 WebKit / `file://` / 隐私模式下这一步失败或永不返回，
-`store.ready` 就永远不 resolve，画廊与书桌都不画；外挂是独立 DOM，所以只剩它。
+- **一直满墨**：运行时接管耗墨，砚台 / 涮笔 / 逼墨动效照常，笔永远不空
+- **随机常用字半透明临摹**：复用原版 copybook 通道，499 常用字，不写进作品存档
+- **默认**：洒金红宣 `sajin`、压感最沉稳 `0`、防抖最强 `1`
+- **「换」**：换一个常用字 + 铺一张干净新纸（复用原版 `changeSheet`）
+- **浮层**：默认展开、靠左半透明、可拖动 / 收起 / 归位，位置记住
+- **底部一行内核标识**：纯字符串解析 UA，mount 时写一次，零 WebGL / 零定时器
 
-`addons/boot.ts`（**必须在 main.ts 第一行 import**）解决：
-- 包 `indexedDB.open`：原生成功用原生；抛错 / onerror / 1.5s 超时 → 内存版 IDB，
-  作品列表镜像到 localStorage，`store.ready` 一定 resolve；
-- 用 `onsuccess` 属性 setter 派发结果，避开老 WebKit 的「handler 与结果错序」；
-- `CompressionStream` / `DecompressionStream` 缺失时直通（写入不压缩、读取不解压，数据一致）；
-- `window.__hanmoBoot` 记录启动状态，浮层底部会显示「原版已启动 / 未启动：原因」；
-- `.fatal` 层级抬到浮层之上，浮层自身降到 `z-index:40`，错误页不再被盖住。
+## 对原版的改动（升级时只需保留这 4 处）
 
-模拟验证（三种存储环境 × 老 Safari API 组合）：全部 `desk=true`、`fatal=false`、
-`boot.phase=ok`、0 页面错误、默认 `sajin` / 压感 0 / 防抖 1 / 字帖在。
-`file://` 单文件预览与 http 托管产物都跑过。
+| 文件 | 改动 |
+|---|---|
+| `apps/web/src/main.ts` | 末尾一行 `import './addons/install';` |
+| `packages/core/src/models.ts` | `defaultSheet()` 里 `paperID: 'sajin'` |
+| `apps/web/src/app.ts` | `store.create('试笔', 'sajin', ...)` |
+| `apps/web/src/addons/` | 整个目录原样保留 |
 
-## 2026-12-08 三次修复：「已启动」但画布全黑
+**没有** `compat/` 目录、**没有** `addons/boot.ts`、**没有** `addons/diagnostics.ts`。
+`packages/render`、`desk/`、shader、存档格式、构建脚本一行未改。
+上游更新时正常 `rebase`，保留上表 4 处即可。
 
-真机截图显示浮层写「原版已启动 · 原生存储」，说明 IndexedDB 兜底已生效、
-`App.showDesk` 成功，但整块画布仍是纯黑。这是**渲染层**问题，不是启动问题。
-两个高危点：
+## 为什么 `main` 不能带兼容层
 
-1. `boot.ts` 上一版 `probeWebGL()` 会**新建一个临时 WebGL2 context 再主动
-   `loseContext()`**。iPadOS 16 对同时存在的 context 很敏感，这一下很可能把
-   主画布一起回收 → 不抛任何 JS 错误、画布全黑。已删除，改为 `reportCanvas(canvas)`
-   只从已有主画布读信息（版本、drawingBuffer 尺寸、是否 lost），全程只读。
-2. 原版 `rebuild.ts` / `desk/paperSwap.ts` 在铺样例墨、换纸动画收尾时也会
-   新建临时 context 再 `loseContext()`。`compat/webgl.ts` 在老 iOS 上把
-   `WEBGL_lose_context.loseContext` 变成空操作（只是少一次主动释放，功能不受影响）。
+`ipad5-compat` 的 DOM 帧镜像需要在每个绘制帧后做 `drawImage` / `readPixels` /
+全屏 `toDataURL`，并常驻轮询定时器。在 GPU 与 CPU 都宽裕的新设备上这是纯浪费，
+iOS 真 Safari 上还会造成明显掉帧与「反复刷新」的观感。这类代码只应存在于
+明确需要它的分支，用 `?` 开关或「默认不启用」都不够 —— 代码本身就不该在 `main`。
 
-另外 `boot.ts` 现在统计 `requestAnimationFrame` 帧数、监听 `webglcontextlost`
-（丢失后 1.8s 未恢复自动重载），浮层状态行会写出
-「帧数 · 画布尺寸 · 是否上下文丢失 · 是否非 Safari 环境」，并加了「⟳ 重载」按钮。
-以后再黑屏，一张截图就能定位，不用猜。
+## 两份预览文件
 
-用真实 iPadOS 16.7.16 UA + 老 Safari API + 三种存储环境验证：
-全部 `desk=true`、`fatal=false`、`frames>10`、`buffer=1024×768`、`loseContext=()=>{}`、
-0 页面错误；http 托管与 `file://` 单文件都跑过。
+- `hanmo-addons.html` ← 本分支构建，**新设备用这个**
+- `hanmo-ipad5.html` ← `ipad5-compat` 构建，只给 iPad5 / 内嵌预览用
 
-## 2026-12-08 四次修复：「非Safari环境 · 帧4 · 768×948」仍全黑
-
-真机截图的状态行给出了决定性信息：`原版已启动 · 原生存储 · 帧4 · 768×948 · 非Safari环境`。
-
-- **帧4 不是卡死**：原版是按需渲染（`frame()` 末尾只有 `wantsFrame / flight / desk.active`
-  才继续 `invalidate()`），书桌静止时画完就停，帧数停在个位数是设计如此。
-- **768×948 不是 0×0**：画布尺寸正常。
-- **没有任何 JS 错误**：绘制命令全部提交成功。
-
-所以黑屏锁定为：**第三方 App「代码/预览」内嵌 webview 不把 WebGL 图层合成到页面上**。
-DOM 浮层正常、canvas 整块纯黑 —— 这是宿主环境的限制，不是应用逻辑错误。
-
-修法是绕开合成层，加一层 **DOM 帧镜像**（`boot.ts`）：
-- 在原版每次绘制刚结束（同一个 rAF 回调内、合成之前）把主画布快照成 JPEG，
-  贴到覆盖全屏的 `<img id="ha-gl-mirror">`；图片是 DOM，宿主一定会合成。
-- `pointer-events:none`，手写事件仍落到 WebGL 画布；前 4 帧每帧抓，之后 300ms 节流。
-- `compat/webgl.ts` 在内嵌环境给 context 加 `preserveDrawingBuffer:true`，保证快照读得到。
-- 32×32 像素抽样自检：有画面 → `mirror=ok` 并显示；缓冲本身空 → `mirror=empty`，
-  浮层明确写「此预览不输出 WebGL 像素，请用 Safari 打开」，不再让人猜。
-- **只在非 Safari 内嵌环境启用**；真 iPad Safari / 桌面浏览器 `embedded=false`，
-  完全不创建镜像、不改 context 属性。
-
-验证（宿主 webview UA + 真 iPadOS 16.7.16 UA 对照）：
-- webview：原生存储 / 禁用 IDB 两种都 `mirror=ok`、像素抽样 100%、img 已解码显示、0 错误
-- 真 Safari：`mirror=off`、无镜像节点、0 错误（零影响）
-- 交互：点「换」+ 手写一笔后，快照数 3→39、图片内容长度 48KB→91KB，镜像跟得上书写
-
-## 2026-12-08 五次修复：「镜像启动中」卡住 + 「反复刷新 / 加载慢」
-
-真机状态行 `原版已启动 · 原生存储 · 帧6 · 768×948 · 镜像启动中`，并反馈
-「前面加载还很慢，看起来像反复刷新」。两个都是真问题，不是错觉：
-
-1. **镜像永远 pending**：上一版 `registerMirrorCanvas` 要等 `reportCanvas` 在
-   **1.2 秒后**才注册，而原版按需渲染、书桌静止时不再请求 rAF ——
-   注册前的几帧全被跳过，注册后又没有新帧，于是永远停在「镜像启动中」。
-   现在：注册提前到 **60ms**，立刻抓两次（50ms / 450ms），另有**独立 300ms
-   轮询兜底**，完全不依赖原版是否继续出帧；缓冲空时主动 `dispatchEvent(resize)`
-   请原版重画（App 监听 resize → invalidate），最多试 3 次才判 `empty`。
-2. **无限重载循环**：上一版 `webglcontextlost` 后 1.8s 无条件 `location.reload()`，
-   老 webview 里丢了 context 重载后又丢 → 一直很慢、看起来反复刷新。
-   现在整个会话**最多重载一次**（sessionStorage 计数），第二次直接停在
-   可诊断状态；平稳跑过 8 秒会清掉计数。
-3. **加载慢 / 闪烁**：单文件预览原本把 11 个样例的 `strokes.bin` + `thumb.jpg`
-   （约 3.5MB）全塞进 base64，而 `?desk` 直达书桌根本不会加载它们。
-   生成器已剔除 → **6.0MB 降到 1.1MB**。另外镜像抽样签名改为 16 级量化、
-   静止时抓帧间隔从 260ms 拉到 600ms、画面没变就不换 `img.src`。
-
-验证（宿主 webview UA / 真 iPadOS 16.7.16 UA、http + `file://`）：
-- 1.2 秒时 `mirror=ok`、像素 100%（不再卡住）；首图约 1.0–1.6s
-- 静止 1.6 秒快照 **5→5**（零闪烁），点「换」+ 手写一笔后 5→7（跟手）
-- 预置「已重载 1 次」再连发两次 contextlost：**无额外导航**、状态明确写「已停止自动重载」
-- 真 Safari：`mirror=off`、无镜像节点、0 错误
-- 全部 0 页面错误；默认 `sajin` / 压感 0 / 防抖 1 不变
-
-## 2026-12-08 六次修复：真机两边都黑 → 全环境镜像 + 三级兜底 + 完整诊断
-
-两张真机截图把上一轮的判断推翻了：
-- 内嵌预览：`此预览不输出 WebGL 像素（抽样0%）· 62.9s`
-- **Safari**：`原版已启动 · 原生存储 · 帧4 · 1536×1828`，画布同样纯黑
-
-也就是说「真 Safari 零影响、不用管」是错的 —— 我上一版只在 `embedded=true`
-时开镜像，Safari 那边 `mirror=off`，黑屏原样留着。这轮：
-
-1. **两个环境都开镜像**：`mirrorEnabled = embedded || oldIOS`。
-   状态行会写明原因（`老iOS Safari` / `内嵌webview` / `off（新设备/桌面）`）。
-2. **修掉抽样 0% 的真 bug**：上一版定时器在 rAF 之外读到空缓冲后仍更新
-   `lastShot`，把节流占掉，于是唯一能读到像素的「rAF 内、绘制刚结束」那次
-   被跳过。现在只有**成功出图**才记时间，rAF 内读取只受 90ms 限速。
-3. **三级兜底**：
-   - L1 `drawImage(canvas)` 有像素 → `toDataURL` 贴全屏 `<img>`
-   - L2 canvas 读不回但 `gl.readPixels` 有像素 → **软件截图**
-     （readPixels 全屏 → 降采样到 2D canvas → JPEG），绕过 `preserveDrawingBuffer` 失效
-   - L3 两条都 0 → 注入 `translateZ(0)` 合成层 CSS + 请原版重画，
-     状态行写「画布无像素 · 2D0%/GPU0% · 点⚙诊断截图给我」
-4. **诊断系统**（`addons/diagnostics.ts`，用户点浮层「⚙ 诊断」展开）：
-   UA 全文 / 设备与 iOS 版本 / **WebKit · Safari · Chrome 内核版本** /
-   WebGL VENDOR·RENDERER·VERSION·GLSL / contextAttributes / 8 个关键扩展 / 尺寸链
-   （视口·dpr·canvas attr·CSS·drawingBuffer）/ GL 上限 / FBO 绑定 / gl.getError /
-   **2D 与 GPU 两条独立抽样** / 一次性离屏 GPU 清屏自检 / 宿主特征 /
-   最近 8 条带时间戳事件。另有「复制全文」「导出JSON」按钮，
-   控制台可用 `shufaDebug()` / `shufaDebugText()` / `shufaEvents()`，
-   URL 加 `?debug` 自动展开。收起浮层时「⚙ 诊断」仍可点。
-5. `compat/webgl.ts` 在老 iOS Safari 也加 `preserveDrawingBuffer:true`。
-
-验证（真 iPadOS 16.7.16 UA / webview UA / 桌面 UA，六场景）：
-- iPad Safari：`mirrorMode=老iOS Safari` → **DOM镜像出图 ✓**、2D100%/GPU100%、0 错误
-- webview：出图 ✓
-- 模拟 canvas 读不回：`mirror=software` **软件截图出图 ✓**（2D0%/GPU100%）
-- 模拟 GPU 也无像素：`mirror=empty`，文案明确
-- 桌面：`mirror=off`，无镜像节点（零影响）
-- `?debug`：诊断面板 29 行，含 WebKit 版本与 GPU 信息
-- 全部 0 页面错误、无额外导航；静止 1.6s 仅换图 3 次（320ms 节流）
-
-**关于「能不能直接和浏览器通讯」**：我无法主动连到你的 iPad（没有这个通道）。
-但诊断可以一键复制全文或导出 JSON，你粘贴给我比截图信息更全；
-若宿主能开控制台，`shufaDebug()` 也可直接取。
-如果真机仍是 `2D0%/GPU0%`，把「⚙ 诊断」的文本发我 ——
-其中「GPU自检」一行会判定是宿主 GPU 完全不执行绘制，还是原版渲染链路失败，
-据此再决定要不要做纯 2D 降级渲染（那会另起一层，不动原版结构）。
-
-## 顺带：浮层不再压住临摹大字
-
-iPad 竖屏（768×948）下纸几乎占满宽度，浮层原先「水平居中」会把纸中央的
-半透明临摹字整块盖住。现在默认**靠左（x=12）+ 背景降到 58% 不透明**，
-只压左上角一小块米字格；砚台、清水盂、四支毛笔都不碰。
-`hanmo.addons.layout.v3` 做一次性迁移：清掉旧的保存位置，之后用户拖到哪儿仍照常记住。
-「收起」「↺ 归位」「拖动标题栏」全部保持。
-
-## 这些默认是怎么落的
-
-| 默认 | 落点 | 是否动了原版 |
-|---|---|---|
-| 洒金红宣 | `packages/core/src/models.ts` 的 `defaultSheet()` 一行 | ✅ 一行 |
-| 洒金红宣（直达书桌的「试笔」） | `apps/web/src/app.ts` 一行 | ✅ 一行 |
-| 最沉稳 / 最防抖 | `addons/defaults.ts` 写原版本来就读的 `hanmo.pressure` / `hanmo.stabilizer` | ❌ 纯运行时 |
-| 换字 + 新纸 | `addons/install.ts` 调用原版 `changeSheet(() => paper.clearSheet())` | ❌ 纯运行时 |
-
-`addons/defaults.ts` 用一次性标记 `hanmo.addons.defaults.v1`：首次进入把旧值也拉到 0/1，
-之后用户自己在「笔」面板怎么调都保留 —— 是默认，不是锁死。
-
-## 以后跟原库升级
-
-上游不会有 `addons/` / `compat/` 目录，所以正常 `git pull / rebase` 不会动它们。
-需要手工保留的只有这 **5 处**（冲突都一眼能认）：
-
-1. `apps/web/src/main.ts` **第一行** → `import { bootFailed } from './addons/boot';`（启动兜底，必须早于 `import { App }`）
-2. `apps/web/src/main.ts` → `import './addons/install';`
-3. `apps/web/src/main.ts` → `import './compat';`（**两个分支都带**：这样无论部署哪个分支，iPad5 都不会白屏）
-4. `packages/core/src/models.ts` → `defaultSheet()` 里 `paperID: 'sajin'`
-5. `apps/web/src/app.ts` → `store.create('试笔', 'sajin', ...)`
-
-另：main.ts 的 `catch` 里多一行 `bootFailed(e);`，把错误显示到浮层。
-
-其余 `packages/`、`desk/`、shader、存档格式、构建脚本全部原样。
-如果上游把 `createContext` / `DeskSession` / `changeSheet` 整个重写，外挂只会静默降级、
-不会让构建挂掉；真机复测一遍，改动仍然只落在 `addons/` 或 `compat/` 里。
-
-## 验证
-
-三个包 typecheck、`vite build` 通过；浏览器内自检覆盖：
-默认纸 `sajin`、`pressure=0`、`stabilizer=1`、点「换」后换字且调用 `clearSheet()`、0 页面错误。
+两者内容不同、体积不同；如果你拿到的 `addons.html` 里出现「⚙ 诊断」「镜像·自动」
+或状态行写着「DOM镜像出图」，说明拿错了文件。
