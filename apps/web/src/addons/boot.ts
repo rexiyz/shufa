@@ -20,6 +20,14 @@ export interface BootState {
   error: string;
   storage: 'native' | 'memory' | 'pending';
   webgl2: boolean | null;
+  /** 主渲染循环实际跑过的帧数；停在 0/1 说明画布没被绘制。 */
+  frames: number;
+  /** 主画布的 drawingBuffer 尺寸；0×0 就是黑屏的直接原因。 */
+  buffer: string;
+  contextLost: boolean;
+  glVersion: string;
+  /** 是否在第三方 App 的内嵌 webview 里（这类环境常禁用 WebGL2）。 */
+  embedded: boolean;
 }
 
 const boot: BootState = {
@@ -27,6 +35,11 @@ const boot: BootState = {
   error: '',
   storage: 'pending',
   webgl2: null,
+  frames: 0,
+  buffer: '?',
+  contextLost: false,
+  glVersion: '',
+  embedded: false,
 };
 
 (globalThis as any).__hanmoBoot = boot;
@@ -253,24 +266,60 @@ function installCompressionFallback() {
   if (typeof g.DecompressionStream !== 'function') g.DecompressionStream = Pass;
 }
 
-// MARK: WebGL2 能力快照（只探测，不改行为）
+// MARK: 渲染诊断
+//
+// 绝不在这里新建 WebGL context：iPadOS 16 的 Safari 对同时存在的 context 数量很敏感，
+// 之前那个「临时 canvas + loseContext()」的探测，很可能就是主画布随后全黑却不报错的元凶。
+// 现在只从已经建好的主画布上读信息，全程只读。
 
-function probeWebGL() {
+/** 由 main.ts 在 `new App(canvas)` 之后调用。 */
+export function reportCanvas(canvas: HTMLCanvasElement) {
   try {
-    const c = document.createElement('canvas');
-    const gl = c.getContext('webgl2');
+    const gl = canvas.getContext('webgl2') as WebGL2RenderingContext | null;
     boot.webgl2 = !!gl;
     if (gl) {
-      const lose = (gl as any).getExtension('WEBGL_lose_context');
-      if (lose) lose.loseContext();
+      boot.contextLost = gl.isContextLost();
+      boot.buffer = `${gl.drawingBufferWidth}×${gl.drawingBufferHeight}`;
+      boot.glVersion = String(gl.getParameter(gl.VERSION) || '');
+      // 只读一次：清掉历史错误，不干扰渲染。
+      gl.getError();
     }
-  } catch { boot.webgl2 = false; }
+  } catch (e) {
+    boot.webgl2 = false;
+    if (!boot.error) boot.error = String(e instanceof Error ? e.message : e);
+  }
+  boot.embedded = !/Safari/.test(navigator.userAgent) || /(?:CriOS|FxiOS|EdgiOS|QQBrowser|MicroMessenger)/.test(navigator.userAgent);
+}
+
+/** 只计数，不改行为：主循环若没跑，浮层能直接说出来。 */
+function countFrames() {
+  const orig = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+    boot.frames++;
+    return orig(cb);
+  };
+}
+
+/** WebGL 上下文丢失：原版只 preventDefault 等 restored，老设备上常常等不到。 */
+function watchContextLoss() {
+  document.addEventListener('webglcontextlost', (e) => {
+    boot.contextLost = true;
+    boot.error = 'WebGL 上下文丢失（GPU 资源被回收）';
+    if (boot.phase === 'ok') boot.phase = 'failed';
+    const t = e.target as HTMLCanvasElement;
+    // 给浏览器一点时间自己恢复；没恢复就自动重载一次。
+    window.setTimeout(() => {
+      const gl = t && t.getContext ? (t.getContext('webgl2') as WebGL2RenderingContext | null) : null;
+      if (!gl || gl.isContextLost()) location.reload();
+    }, 1800);
+  }, true);
 }
 
 export function installBoot() {
   installIndexedDBFallback();
   installCompressionFallback();
-  probeWebGL();
+  countFrames();
+  watchContextLoss();
 }
 
 installBoot();

@@ -27,6 +27,29 @@
 `boot.phase=ok`、0 页面错误、默认 `sajin` / 压感 0 / 防抖 1 / 字帖在。
 `file://` 单文件预览与 http 托管产物都跑过。
 
+## 2026-12-08 三次修复：「已启动」但画布全黑
+
+真机截图显示浮层写「原版已启动 · 原生存储」，说明 IndexedDB 兜底已生效、
+`App.showDesk` 成功，但整块画布仍是纯黑。这是**渲染层**问题，不是启动问题。
+两个高危点：
+
+1. `boot.ts` 上一版 `probeWebGL()` 会**新建一个临时 WebGL2 context 再主动
+   `loseContext()`**。iPadOS 16 对同时存在的 context 很敏感，这一下很可能把
+   主画布一起回收 → 不抛任何 JS 错误、画布全黑。已删除，改为 `reportCanvas(canvas)`
+   只从已有主画布读信息（版本、drawingBuffer 尺寸、是否 lost），全程只读。
+2. 原版 `rebuild.ts` / `desk/paperSwap.ts` 在铺样例墨、换纸动画收尾时也会
+   新建临时 context 再 `loseContext()`。`compat/webgl.ts` 在老 iOS 上把
+   `WEBGL_lose_context.loseContext` 变成空操作（只是少一次主动释放，功能不受影响）。
+
+另外 `boot.ts` 现在统计 `requestAnimationFrame` 帧数、监听 `webglcontextlost`
+（丢失后 1.8s 未恢复自动重载），浮层状态行会写出
+「帧数 · 画布尺寸 · 是否上下文丢失 · 是否非 Safari 环境」，并加了「⟳ 重载」按钮。
+以后再黑屏，一张截图就能定位，不用猜。
+
+用真实 iPadOS 16.7.16 UA + 老 Safari API + 三种存储环境验证：
+全部 `desk=true`、`fatal=false`、`frames>10`、`buffer=1024×768`、`loseContext=()=>{}`、
+0 页面错误；http 托管与 `file://` 单文件都跑过。
+
 ## 这些默认是怎么落的
 
 | 默认 | 落点 | 是否动了原版 |
