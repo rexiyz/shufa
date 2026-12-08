@@ -21,10 +21,13 @@ export function installWebGLFallback() {
   proto.__shufaWebGLPatched = true;
 
   const originalGetContext = proto.getContext;
-  // 内嵌 webview 需要 DOM 镜像（见 addons/boot.ts）；保留 drawing buffer，
-  // 这样 rAF 回调内的 toDataURL / drawImage 一定能拿到刚画好的一帧。
-  // 真 Safari / 桌面浏览器不启用，原版行为完全不变。
-  const keepBuffer = !!(globalThis as any).__hanmoBoot?.embedded;
+  const ua = navigator.userAgent;
+  const oldIOS = /iPad|iPhone|iPod/.test(ua) && /(?:CPU OS|iPhone OS) (?:1[0-6])_/.test(ua);
+  // 内嵌 webview **和老 iOS Safari** 都需要 DOM 镜像（真机截图证明 Safari 也黑）：
+  // 保留 drawing buffer，rAF 回调内的 toDataURL / drawImage / readPixels
+  // 才能拿到刚画好的一帧。新设备 / 桌面浏览器完全不变。
+  const b = (globalThis as any).__hanmoBoot;
+  const keepBuffer = !!(b && (b.embedded || b.oldIOS)) || oldIOS;
 
   proto.getContext = function (type: string, attrs?: unknown) {
     const options = type === 'webgl2' && keepBuffer
@@ -41,9 +44,6 @@ export function installWebGLFallback() {
     // 换纸动画结束时会 new 一个临时 context 再 loseContext()，
     // 这正是「浮层还在、画布全黑、且不报任何 JS 错误」的典型成因。
     // 这里把 loseContext 变成空操作（只是少一次主动释放，不影响功能）。
-    const ua = navigator.userAgent;
-    const oldIOS = /iPad|iPhone|iPod/.test(ua) && /(?:CPU OS|iPhone OS) (?:1[0-6])_/.test(ua);
-
     const getExt = gl.getExtension.bind(gl);
     gl.getExtension = (name: string) => {
       let ext = getExt(name);

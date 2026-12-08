@@ -15,6 +15,8 @@
  * 同时记录启动状态到 window.__hanmoBoot，浮层会显示「原版是否起来」；
  * 并把 .fatal 的层级抬到浮层之上，错误页不再被浮层盖住。
  */
+import { dlog, registerSampler } from './diagnostics';
+
 export interface BootState {
   phase: 'loading' | 'ok' | 'failed';
   error: string;
@@ -28,15 +30,22 @@ export interface BootState {
   glVersion: string;
   /** 是否在第三方 App 的内嵌 webview 里（这类环境常不合成 WebGL 图层）。 */
   embedded: boolean;
-  /** DOM 镜像状态：off=不需要，ok=已出图，empty=WebGL 缓冲本身没像素。 */
-  mirror: 'off' | 'pending' | 'ok' | 'empty';
+  /** DOM 镜像状态：off=不需要，ok=普通截图，software=readPixels 软件截图，empty=GPU 也无像素。 */
+  mirror: 'off' | 'pending' | 'ok' | 'software' | 'empty';
   snapshots: number;
   /** 抽样结果：非黑像素占比，用来区分「不合成」和「根本没画」。 */
   pixels: string;
+  /** 两条独立抽样：2D drawImage 读回 / gl.readPixels 直接读 GPU。 */
+  lit2d: string;
+  litGPU: string;
   /** 本次会话因上下文丢失而重载的次数（上限 1，防止无限刷新）。 */
   reloads: number;
   /** 首张镜像出图耗时（ms），-1 = 还没出图。 */
   firstShotMs: number;
+  /** 是否老 iOS（iPadOS ≤16.x）：决定要不要开启兼容与镜像。 */
+  oldIOS: boolean;
+  /** 镜像启用原因，诊断里直接看得到。 */
+  mirrorMode: string;
 }
 
 const RELOAD_KEY = 'hanmo.boot.reloadCount';
@@ -57,8 +66,12 @@ const boot: BootState = {
   mirror: 'off',
   snapshots: 0,
   pixels: '?',
+  lit2d: '?',
+  litGPU: '?',
   reloads: readReloads(),
   firstShotMs: -1,
+  oldIOS: false,
+  mirrorMode: 'off',
 };
 
 const startedAt = performance.now();
@@ -304,10 +317,12 @@ export function reportCanvas(canvas: HTMLCanvasElement) {
       boot.glVersion = String(gl.getParameter(gl.VERSION) || '');
       // 只读一次：清掉历史错误，不干扰渲染。
       gl.getError();
+      dlog(`画布 buf ${boot.buffer} · ${String(gl.getParameter(gl.VERSION)).slice(0, 40)}`);
     }
   } catch (e) {
     boot.webgl2 = false;
     if (!boot.error) boot.error = String(e instanceof Error ? e.message : e);
+    dlog('画布诊断异常 ' + String(e).slice(0, 60));
   }
   registerMirrorCanvas(canvas);
 }
@@ -318,20 +333,39 @@ export function reportCanvas(canvas: HTMLCanvasElement) {
 // 不报任何错，但就是不把 WebGL 图层合成到页面上 —— 表现为 DOM 浮层正常、
 // 画布整块纯黑（真机截图：帧4 · 768×948 · 非Safari环境）。
 //
-// 这里在原版每次绘制刚结束（同一个 rAF 回调内，合成之前）把主画布快照成
-// 普通 JPEG，贴到一张覆盖全屏的 <img> 上。图片层是 DOM，宿主一定会合成。
-// pointer-events:none 保证手写事件仍落到 WebGL 画布上，镜像只是「看得见」。
-// 只统计帧数、只在内嵌环境启用，真 Safari / 桌面浏览器完全不受影响。
+// 真机两张截图证明「两边都黑」：内嵌预览写「抽样0%」，
+// Safari 写「帧4 · 1536×1828」也是纯黑。所以上一版「只在非 Safari 内嵌环境
+// 启用镜像」是错的 —— iPad5 的 Safari 同样要开。
+//
+// 三级兜底：
+//   L1  drawImage(canvas) 有像素 → toDataURL 贴全屏 <img>（DOM 一定合成）
+//   L2  drawImage 读不回、但 gl.readPixels 有像素 → readPixels 降采样生成
+//       2D canvas 再贴 <img>（软件截图，绕过 preserveDrawingBuffer 失效）
+//   L3  两条都 0 → 给 canvas 加合成层 CSS、请原版重画，错误写清楚
+//
+// pointer-events:none 保证手写事件仍落到 WebGL 画布；新设备 / 桌面完全不动。
 
 let mirrorCanvas: HTMLCanvasElement | null = null;
 let mirrorImg: HTMLImageElement | null = null;
 let sampleCanvas: HTMLCanvasElement | null = null;
-let lastShot = 0;
+let lastAttempt = 0;
+let lastSuccess = 0;
+let lastSrcUpdate = 0;
 let lastSig = '';
 let quietShots = 0;
 let redrawTries = 0;
+let softwareTries = 0;
+let cssHackDone = false;
 
-/** 把主画布缩到 32×32 抽样：有画面吗、以及一个短内容签名（避免无谓换图）。 */
+/** 老 iOS（iPadOS ≤16.x）或内嵌 webview 才开镜像；新设备 / 桌面零影响。 */
+const mirrorEnabled = () => boot.embedded || boot.oldIOS;
+
+function glOf(canvas: HTMLCanvasElement | null): WebGL2RenderingContext | null {
+  if (!canvas) return null;
+  try { return canvas.getContext('webgl2') as WebGL2RenderingContext | null; } catch { return null; }
+}
+
+/** L1：把主画布缩到 32×32 抽样，同时给一个量化签名（避免无谓换图）。 */
 function samplePixels(): { lit: number; sig: string } {
   if (!mirrorCanvas || !sampleCanvas) return { lit: 0, sig: '' };
   try {
@@ -343,61 +377,167 @@ function samplePixels(): { lit: number; sig: string } {
     for (let i = 0; i < d.length; i += 4) {
       // 黑色背景 #1b1c1d 与透明都算「没画面」
       if (d[i] > 42 || d[i + 1] > 42 || d[i + 2] > 42) lit++;
-      // 每通道降到 16 级：抗墨迹风干/玻璃动画的亚像素噪声，避免静止时误判「画面变了」。
+      // 每通道降到 16 级：抗墨迹风干/玻璃动画的亚像素噪声。
       sig = (sig * 31 + (d[i] >> 4) + (d[i + 1] >> 4) * 3 + (d[i + 2] >> 4) * 7) >>> 0;
     }
     return { lit: lit / (32 * 32), sig: String(sig) };
   } catch { return { lit: 0, sig: '' }; }
 }
 
-/** 抓一帧贴到 DOM 图片层。不依赖原版是否继续请求 rAF —— 独立轮询兜底。 */
-function captureFrame(force = false) {
-  if (!boot.embedded || !mirrorCanvas || !mirrorImg) return;
-  const now = performance.now();
-  // 画面安静时降到 ~600ms 一次，写字时保持 ~260ms；A9 上少做 GPU 读回和 JPEG 编码。
-  const interval = quietShots > 2 ? 600 : 260;
-  if (!force && now - lastShot < interval) return;
-  lastShot = now;
+/** 直接从 GPU 的当前 framebuffer 读中心 64×64，判断「到底有没有画」。 */
+function sampleGL(): { lit: number; gl: WebGL2RenderingContext | null } {
+  const gl = glOf(mirrorCanvas);
+  if (!gl || gl.isContextLost()) return { lit: 0, gl: null };
+  const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+  if (w <= 0 || h <= 0) return { lit: 0, gl };
+  const sw = Math.min(64, w), sh = Math.min(64, h);
+  const buf = new Uint8Array(sw * sh * 4);
   try {
-    const { lit, sig } = samplePixels();
-    boot.pixels = `${Math.round(lit * 100)}%`;
+    gl.readPixels(Math.floor((w - sw) / 2), Math.floor((h - sh) / 2), sw, sh,
+      gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  } catch { return { lit: 0, gl }; }
+  let lit = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    if (buf[i] > 42 || buf[i + 1] > 42 || buf[i + 2] > 42) lit++;
+  }
+  return { lit: lit / (sw * sh), gl };
+}
 
-    if (lit < 0.01) {
-      // 缓冲里没东西：可能是 preserveDrawingBuffer 没生效、或原版还没画完。
-      // 主动发 resize（App 监听 resize → invalidate）请它重画一帧，最多试 3 次。
-      if (redrawTries < 3) {
+/** L2：GPU 有像素但 canvas 读不回时，用 readPixels 降采样成 2D 图。 */
+function softwareShot(gl: WebGL2RenderingContext): string | null {
+  const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+  if (w <= 0 || h <= 0 || w * h > 8_000_000) return null;
+  const buf = new Uint8Array(w * h * 4);
+  try {
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+  } catch { return null; }
+  const step = w > 1200 ? 4 : 3;
+  const ow = Math.max(1, Math.round(w / step)), oh = Math.max(1, Math.round(h / step));
+  const out = document.createElement('canvas');
+  out.width = ow; out.height = oh;
+  const ctx = out.getContext('2d');
+  if (!ctx) return null;
+  const id = ctx.createImageData(ow, oh);
+  for (let y = 0; y < oh; y++) {
+    const sy = Math.min(h - 1, Math.floor(y * h / oh));
+    const row = (h - 1 - sy) * w * 4; // WebGL 原点在左下，翻正
+    for (let x = 0; x < ow; x++) {
+      const sx = Math.min(w - 1, Math.floor(x * w / ow));
+      const s = row + sx * 4, d = (y * ow + x) * 4;
+      id.data[d] = buf[s]; id.data[d + 1] = buf[s + 1];
+      id.data[d + 2] = buf[s + 2]; id.data[d + 3] = 255;
+    }
+  }
+  ctx.putImageData(id, 0, 0);
+  try { return out.toDataURL('image/jpeg', 0.72); } catch { return null; }
+}
+
+/** L3：iOS 老 WebKit 常把全屏 WebGL canvas 优化成不合成，强制提升合成层。 */
+function applyCompositingHack() {
+  if (cssHackDone) return;
+  cssHackDone = true;
+  const s = document.createElement('style');
+  s.id = 'ha-gl-composite-hack';
+  s.textContent =
+    'canvas.stage{-webkit-transform:translateZ(0);transform:translateZ(0);' +
+    '-webkit-backface-visibility:hidden;backface-visibility:hidden;' +
+    'will-change:transform;isolation:isolate}';
+  document.head.appendChild(s);
+  dlog('L3 注入合成层 CSS translateZ(0)');
+}
+
+// 诊断面板要显示两条独立抽样，注册给 diagnostics.ts（只读，不改状态）
+registerSampler(() => {
+  const a = samplePixels();
+  const g = sampleGL();
+  return { via2D: a.lit, viaGPU: g.lit };
+});
+
+/** 抓一帧贴到 DOM 图片层。rAF 内优先，定时器只作「没有新帧」时的兜底。 */
+function captureFrame(fromRAF: boolean, force = false) {
+  if (!mirrorEnabled() || !mirrorCanvas || !mirrorImg) return;
+  const now = performance.now();
+  // 关键修复：上一版定时器在 rAF 外读到空缓冲后仍更新 lastShot，把节流占掉，
+  // 于是真机上唯一能读到像素的「rAF 内、绘制刚结束」那次读取被跳过 → 永远抽样 0%。
+  // 现在只有成功出图才记 lastSuccess；rAF 内读取只受 90ms 限速。
+  if (fromRAF && !force && now - lastAttempt < 90) return;
+  if (!fromRAF && !force && boot.snapshots > 0 && now - lastSuccess < 900) return;
+  lastAttempt = now;
+  try {
+    const a = samplePixels();
+    const g = sampleGL();
+    boot.lit2d = `${Math.round(a.lit * 100)}%`;
+    boot.litGPU = `${Math.round(g.lit * 100)}%`;
+    boot.pixels = boot.lit2d;
+
+    let url: string | null = null;
+    let mode: 'ok' | 'software' = 'ok';
+
+    if (a.lit >= 0.01) {
+      // L1：canvas 能读回 → 直接截图
+      if (!force && a.sig === lastSig && boot.snapshots > 0) {
+        quietShots = Math.min(10, quietShots + 1);
+        lastSuccess = now;
+        return; // 内容没变，不换 img.src，避免闪烁
+      }
+      quietShots = 0;
+      lastSig = a.sig;
+      // 墨迹风干 / 玻璃高光会让像素缓慢变化，签名仍可能被判「变了」。
+      // 给 img.src 一个最小间隔，A9 上少做 JPEG 编码与解码，也不闪。
+      if (!force && now - lastSrcUpdate < 320) { lastSuccess = now; return; }
+      const u = mirrorCanvas.toDataURL('image/jpeg', 0.72);
+      if (u.length >= 2000) url = u;
+    } else if (g.lit >= 0.01 && g.gl && softwareTries < 40) {
+      // L2：GPU 有画面但 preserveDrawingBuffer / canvas 读不回 → 软件截图
+      softwareTries++;
+      const u = softwareShot(g.gl);
+      if (u && u.length >= 2000) { url = u; mode = 'software'; }
+    }
+
+    if (!url) {
+      // L3：两条抽样都没画面。加合成层 CSS，并请原版重画（App 监听 resize → invalidate）。
+      applyCompositingHack();
+      if (redrawTries < 6) {
         redrawTries++;
         window.dispatchEvent(new Event('resize'));
         boot.mirror = 'pending';
       } else {
         boot.mirror = 'empty';
-        boot.error = 'WebGL 缓冲无像素（宿主未输出画布内容）';
+        boot.error = g.lit > 0 ? 'GPU有像素但canvas读不回' : 'GPU 缓冲无像素（宿主未执行绘制）';
+        dlog('L3 放弃：' + boot.error);
       }
       return;
     }
 
-    // 内容没变就不换 img.src：避免反复解码造成「一直在刷新」的闪烁感。
-    if (!force && sig === lastSig && boot.snapshots > 0) {
-      quietShots = Math.min(10, quietShots + 1);
-      return;
-    }
-    quietShots = 0;
-    lastSig = sig;
-
-    const url = mirrorCanvas.toDataURL('image/jpeg', 0.72);
-    if (url.length < 2000) return; // 明显是空图
     mirrorImg.src = url;
     mirrorImg.style.display = 'block';
-    if (boot.firstShotMs < 0) boot.firstShotMs = Math.round(now - startedAt);
-    boot.mirror = 'ok';
+    lastSrcUpdate = now;
+    lastSuccess = now;
+    redrawTries = 0;
+    if (boot.firstShotMs < 0) {
+      boot.firstShotMs = Math.round(now - startedAt);
+      dlog(`首图 ${boot.firstShotMs}ms · ${mode} · 2D${boot.lit2d}/GPU${boot.litGPU}`);
+    }
+    if (boot.mirror !== mode) dlog(`镜像模式 → ${mode}`);
+    boot.mirror = mode;
     boot.snapshots++;
-  } catch { /* 快照失败：保持 WebGL 原样 */ }
+  } catch (e) {
+    dlog('capture 异常 ' + String(e).slice(0, 60));
+  }
 }
 
 function registerMirrorCanvas(canvas: HTMLCanvasElement) {
   mirrorCanvas = canvas;
-  if (!boot.embedded) return;
+  if (!mirrorEnabled()) {
+    boot.mirror = 'off';
+    boot.mirrorMode = 'off（新设备/桌面）';
+    return;
+  }
   boot.mirror = 'pending';
+  boot.mirrorMode = boot.embedded
+    ? (boot.oldIOS ? '内嵌webview + 老iOS' : '内嵌webview')
+    : '老iOS Safari';
+  dlog(`注册镜像 · ${boot.mirrorMode} · canvas ${canvas.width}×${canvas.height}`);
 
   mirrorImg = document.createElement('img');
   mirrorImg.id = 'ha-gl-mirror';
@@ -414,8 +554,8 @@ function registerMirrorCanvas(canvas: HTMLCanvasElement) {
   // 上一版卡在「镜像启动中」的原因：这里直到 1.2s 后才注册，
   // 而原版按需渲染，注册前的几帧全被跳过、注册后又没有新帧 → 永远 pending。
   // 现在立刻抓一次，并用独立定时器兜底，完全不依赖 rAF 是否继续。
-  window.setTimeout(() => captureFrame(true), 50);
-  window.setTimeout(() => captureFrame(true), 450);
+  window.setTimeout(() => captureFrame(false, true), 50);
+  window.setTimeout(() => captureFrame(false, true), 450);
   window.setInterval(() => captureFrame(false), 300);
 }
 
@@ -425,7 +565,8 @@ function countFrames() {
   window.requestAnimationFrame = (cb: FrameRequestCallback) => orig((t) => {
     boot.frames++;
     cb(t);
-    captureFrame(false);
+    // 必须标记 fromRAF：这次是在绘制刚结束、合成之前，唯一可靠能读到像素的时机。
+    captureFrame(true);
   });
 }
 
@@ -439,15 +580,18 @@ function watchContextLoss() {
     if (boot.phase === 'ok') boot.phase = 'failed';
     const t = e.target as HTMLCanvasElement;
 
+    dlog('webglcontextlost 触发');
     const already = boot.reloads >= 1;
     if (already) {
       boot.error = 'WebGL 上下文反复丢失（已停止自动重载）· 请用 Safari 打开';
+      dlog('已停止自动重载（防反复刷新）');
       return; // 不再 reload，页面留在可诊断状态
     }
 
     window.setTimeout(() => {
       const gl = t && t.getContext ? (t.getContext('webgl2') as WebGL2RenderingContext | null) : null;
       if (!gl || gl.isContextLost()) {
+        dlog('1.8s 未恢复 → 重载一次');
         boot.reloads = 1;
         try { sessionStorage.setItem(RELOAD_KEY, '1'); } catch { /* 隐私模式 */ }
         location.reload();
@@ -471,8 +615,17 @@ function watchContextLoss() {
 export function installBoot() {
   // 必须在 App 构造之前定好：compat/webgl.ts 建 WebGL context 时要读它。
   const ua = navigator.userAgent;
+  boot.oldIOS = /iPad|iPhone|iPod/.test(ua) && /(?:CPU OS|iPhone OS) (?:1[0-6])_/.test(ua);
   boot.embedded = !/Safari/.test(ua) || /(?:CriOS|FxiOS|EdgiOS|QQBrowser|MicroMessenger)/.test(ua);
-  if (boot.embedded) boot.mirror = 'pending';
+  if (mirrorEnabled()) {
+    boot.mirror = 'pending';
+    boot.mirrorMode = boot.embedded ? '内嵌webview' : '老iOS Safari';
+    // 老 WebKit 常把全屏 WebGL canvas 优化成不合成；尽早强制提升合成层。
+    applyCompositingHack();
+  }
+  const wk = (ua.match(/AppleWebKit\/([\d.]+)/) || [])[1] || '?';
+  const ver = (ua.match(/Version\/([\d.]+)/) || [])[1] || '?';
+  dlog(`启动 · WebKit ${wk} Safari ${ver} · 老iOS=${boot.oldIOS} 内嵌=${boot.embedded} dpr=${window.devicePixelRatio || 1}`);
 
   installIndexedDBFallback();
   installCompressionFallback();

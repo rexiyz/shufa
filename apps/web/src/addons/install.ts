@@ -17,6 +17,7 @@ import { mountOverlay } from './overlay';
 import { state, saveState } from './state';
 import { installDefaults, steadyState } from './defaults';
 import { bootReady } from './boot';
+import { dlog } from './diagnostics';
 
 type Desk = any;
 
@@ -47,6 +48,7 @@ function afterLoaded(desk: Desk, tries = 0) {
 
 function onDesk(desk: Desk) {
   bootReady(); // 原版画布已经起来了，浮层状态转绿
+  dlog(`书桌打开 · 纸 ${desk?.artwork?.paperID || '?'} · 已加载=${!!desk?.loaded}`);
   currentDesk = desk;
   if (state.autoNew && state.copybook) {
     state.char = randomCommonChar(state.char);
@@ -66,7 +68,9 @@ let overlay: ReturnType<typeof mountOverlay> | null = null;
  * 带揉纸动画、会重置撤销栈），只清墨层；字帖底图不受影响，随后 applyAll 贴上新字。
  */
 export function nextCharWithNewSheet() {
+  const before = state.char;
   state.char = randomCommonChar(state.char);
+  dlog(`换字换纸 ${before} → ${state.char}`);
   saveState();
   overlay?.refresh();
 

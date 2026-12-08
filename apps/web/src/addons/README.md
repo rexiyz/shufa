@@ -104,6 +104,52 @@ DOM 浮层正常、canvas 整块纯黑 —— 这是宿主环境的限制，不�
 - 真 Safari：`mirror=off`、无镜像节点、0 错误
 - 全部 0 页面错误；默认 `sajin` / 压感 0 / 防抖 1 不变
 
+## 2026-12-08 六次修复：真机两边都黑 → 全环境镜像 + 三级兜底 + 完整诊断
+
+两张真机截图把上一轮的判断推翻了：
+- 内嵌预览：`此预览不输出 WebGL 像素（抽样0%）· 62.9s`
+- **Safari**：`原版已启动 · 原生存储 · 帧4 · 1536×1828`，画布同样纯黑
+
+也就是说「真 Safari 零影响、不用管」是错的 —— 我上一版只在 `embedded=true`
+时开镜像，Safari 那边 `mirror=off`，黑屏原样留着。这轮：
+
+1. **两个环境都开镜像**：`mirrorEnabled = embedded || oldIOS`。
+   状态行会写明原因（`老iOS Safari` / `内嵌webview` / `off（新设备/桌面）`）。
+2. **修掉抽样 0% 的真 bug**：上一版定时器在 rAF 之外读到空缓冲后仍更新
+   `lastShot`，把节流占掉，于是唯一能读到像素的「rAF 内、绘制刚结束」那次
+   被跳过。现在只有**成功出图**才记时间，rAF 内读取只受 90ms 限速。
+3. **三级兜底**：
+   - L1 `drawImage(canvas)` 有像素 → `toDataURL` 贴全屏 `<img>`
+   - L2 canvas 读不回但 `gl.readPixels` 有像素 → **软件截图**
+     （readPixels 全屏 → 降采样到 2D canvas → JPEG），绕过 `preserveDrawingBuffer` 失效
+   - L3 两条都 0 → 注入 `translateZ(0)` 合成层 CSS + 请原版重画，
+     状态行写「画布无像素 · 2D0%/GPU0% · 点⚙诊断截图给我」
+4. **诊断系统**（`addons/diagnostics.ts`，用户点浮层「⚙ 诊断」展开）：
+   UA 全文 / 设备与 iOS 版本 / **WebKit · Safari · Chrome 内核版本** /
+   WebGL VENDOR·RENDERER·VERSION·GLSL / contextAttributes / 8 个关键扩展 / 尺寸链
+   （视口·dpr·canvas attr·CSS·drawingBuffer）/ GL 上限 / FBO 绑定 / gl.getError /
+   **2D 与 GPU 两条独立抽样** / 一次性离屏 GPU 清屏自检 / 宿主特征 /
+   最近 8 条带时间戳事件。另有「复制全文」「导出JSON」按钮，
+   控制台可用 `shufaDebug()` / `shufaDebugText()` / `shufaEvents()`，
+   URL 加 `?debug` 自动展开。收起浮层时「⚙ 诊断」仍可点。
+5. `compat/webgl.ts` 在老 iOS Safari 也加 `preserveDrawingBuffer:true`。
+
+验证（真 iPadOS 16.7.16 UA / webview UA / 桌面 UA，六场景）：
+- iPad Safari：`mirrorMode=老iOS Safari` → **DOM镜像出图 ✓**、2D100%/GPU100%、0 错误
+- webview：出图 ✓
+- 模拟 canvas 读不回：`mirror=software` **软件截图出图 ✓**（2D0%/GPU100%）
+- 模拟 GPU 也无像素：`mirror=empty`，文案明确
+- 桌面：`mirror=off`，无镜像节点（零影响）
+- `?debug`：诊断面板 29 行，含 WebKit 版本与 GPU 信息
+- 全部 0 页面错误、无额外导航；静止 1.6s 仅换图 3 次（320ms 节流）
+
+**关于「能不能直接和浏览器通讯」**：我无法主动连到你的 iPad（没有这个通道）。
+但诊断可以一键复制全文或导出 JSON，你粘贴给我比截图信息更全；
+若宿主能开控制台，`shufaDebug()` 也可直接取。
+如果真机仍是 `2D0%/GPU0%`，把「⚙ 诊断」的文本发我 ——
+其中「GPU自检」一行会判定是宿主 GPU 完全不执行绘制，还是原版渲染链路失败，
+据此再决定要不要做纯 2D 降级渲染（那会另起一层，不动原版结构）。
+
 ## 顺带：浮层不再压住临摹大字
 
 iPad 竖屏（768×948）下纸几乎占满宽度，浮层原先「水平居中」会把纸中央的

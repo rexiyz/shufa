@@ -6,6 +6,7 @@
  * 拖标题栏可挪到任意位置（收起成小胶囊后也能拖），位置会记住。
  */
 import { state, saveState, DEFAULT_TOP } from './state';
+import { formatText, formatJSON, dlog, runGLProbe } from './diagnostics';
 
 const CSS = `
 #hanmo-addons{position:fixed;left:12px;top:76px;z-index:40;width:min(420px,92vw);
@@ -25,6 +26,8 @@ const CSS = `
 #hanmo-addons .ha-icon{font:inherit;font-size:11px;color:#c8a86a;background:transparent;
   border:1px solid #5a5142;border-radius:6px;padding:1px 6px;cursor:pointer;flex:none}
 #hanmo-addons.ha-closed .ha-icon{display:none}
+/* 收起时仍留「诊断」，黑屏时随时能展开查环境 */
+#hanmo-addons.ha-closed #ha-diag{display:inline-block}
 #hanmo-addons .ha-body{padding:8px 10px 9px}
 #hanmo-addons.ha-closed{width:auto;min-width:0}
 #hanmo-addons.ha-closed .ha-body{display:none}
@@ -43,6 +46,21 @@ const CSS = `
 #hanmo-addons select{width:80px}
 #hanmo-addons .ha-char{font:600 18px/1 "KaiTi","STKaiti","Songti SC",serif;color:#e6cf9a;
   min-width:24px;text-align:center;flex:none}
+/* 诊断面板：全屏、可滚动、可截图；只在点「诊断」时出现 */
+#ha-diag-panel{position:fixed;inset:0;z-index:60;display:none;flex-direction:column;
+  background:rgba(12,12,13,.96);color:#e8e2d4;
+  font:11px/1.45 -apple-system,"PingFang SC",monospace;
+  -webkit-user-select:text;user-select:text;touch-action:auto}
+#ha-diag-panel.ha-show{display:flex}
+#ha-diag-panel .ha-dh{display:flex;align-items:center;gap:8px;padding:10px 12px;
+  border-bottom:1px solid #4a4338;flex:none;background:#1b1a17}
+#ha-diag-panel .ha-dh b{flex:1;font-size:13px}
+#ha-diag-panel .ha-dh button{font:12px/1.4 -apple-system,sans-serif;color:#e4dccb;
+  background:#38332b;border:1px solid #5a5142;border-radius:7px;padding:5px 10px}
+#ha-diag-panel pre{flex:1;overflow:auto;margin:0;padding:12px;white-space:pre-wrap;
+  word-break:break-all;font:10.5px/1.5 "SFMono-Regular",Menlo,Consolas,monospace;color:#dcd3be}
+#ha-diag-panel .ha-df{padding:8px 12px;border-top:1px solid #4a4338;color:#a89c86;
+  font-size:10px;flex:none}
 `;
 
 export interface Overlay {
@@ -60,7 +78,8 @@ export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay
     <div class="ha-head" title="拖标题栏可挪到任意空白处（收起后也能拖），位置会记住；点「换」＝换字 + 铺一张干净新纸">
       <b>练字外挂</b>
       <button class="ha-icon" id="ha-reset" title="放回默认空白位置">↺ 归位</button>
-      <button class="ha-icon" id="ha-reload" title="画布全黑时点这里重新加载">⟳ 重载</button>
+      <button class="ha-icon" id="ha-reload" title="重新加载页面">⟳ 重载</button>
+      <button class="ha-icon" id="ha-diag" title="展开设备诊断，可截图 / 复制给我">⚙ 诊断</button>
       <span id="ha-toggle">收起 ▾</span>
     </div>
     <div class="ha-body">
@@ -91,6 +110,70 @@ export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay
       <div class="ha-status" id="ha-status"></div>
     </div>`;
   document.body.appendChild(box);
+
+  // 诊断面板：独立于浮层，展开时占满屏、文字可选可复制，方便直接截图给我。
+  const diag = document.createElement('div');
+  diag.id = 'ha-diag-panel';
+  diag.innerHTML = `
+    <div class="ha-dh">
+      <b>设备诊断 · shufa</b>
+      <button id="ha-d-copy">复制全文</button>
+      <button id="ha-d-json">导出JSON</button>
+      <button id="ha-d-close">关闭</button>
+    </div>
+    <pre id="ha-d-text"></pre>
+    <div class="ha-df">截图或点「复制全文」粘贴给我即可；控制台也可用 shufaDebug() / shufaDebugText()</div>`;
+  document.body.appendChild(diag);
+  const dText = diag.querySelector<HTMLElement>('#ha-d-text')!;
+  const dShow = () => {
+    diag.classList.add('ha-show');
+    runGLProbe(); // 一次性，区分「宿主 GPU 不干活」与「原版渲染失败」
+    dText.textContent = formatText();
+    dlog('诊断面板展开');
+  };
+  const dHide = () => diag.classList.remove('ha-show');
+
+  const copyText = (s: string) => {
+    const fallback = () => {
+      const ta = document.createElement('textarea');
+      ta.value = s;
+      ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;font-size:16px';
+      document.body.appendChild(ta);
+      ta.focus(); ta.select(); ta.setSelectionRange(0, s.length);
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch { /* ignore */ }
+      ta.remove();
+      return ok;
+    };
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(s).then(
+        () => { dText.textContent = '✓ 已复制，粘贴给我即可\n\n' + s; },
+        () => { dText.textContent = fallback() ? '✓ 已复制，粘贴给我即可\n\n' + s : '复制失败，请长按下方文字选择拷贝\n\n' + s; },
+      );
+    } else {
+      dText.textContent = fallback() ? '✓ 已复制，粘贴给我即可\n\n' + s : '复制失败，请长按下方文字选择拷贝\n\n' + s;
+    }
+  };
+
+  diag.querySelector<HTMLButtonElement>('#ha-d-copy')!.addEventListener('click', () => copyText(formatText()));
+  diag.querySelector<HTMLButtonElement>('#ha-d-json')!.addEventListener('click', () => {
+    const s = formatJSON();
+    try {
+      const url = URL.createObjectURL(new Blob([s], { type: 'application/json' }));
+      const a = document.createElement('a');
+      a.href = url; a.download = 'shufa-debug.json';
+      document.body.appendChild(a); a.click(); a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 3000);
+      dText.textContent = '已尝试下载 shufa-debug.json（iOS 可能改为打开新页）\n\n' + formatText();
+    } catch { copyText(s); }
+  });
+  diag.querySelector<HTMLButtonElement>('#ha-d-close')!.addEventListener('click', dHide);
+  for (const t of ['pointerdown', 'pointermove', 'pointerup', 'wheel', 'click']) {
+    diag.addEventListener(t, (e) => e.stopPropagation());
+  }
+  // 展开时每 2 秒刷新一次（诊断本身只读；不展开就完全不跑）
+  window.setInterval(() => { if (diag.classList.contains('ha-show')) dText.textContent = formatText(); }, 2000);
+  if (new URLSearchParams(location.search).has('debug') || new URLSearchParams(location.search).has('diag')) dShow();
 
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => box.querySelector<T>('#' + id)!;
   const head = box.querySelector<HTMLElement>('.ha-head')!;
@@ -205,13 +288,16 @@ export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay
     const b = (window as any).__hanmoBoot as
       | { phase: string; error: string; storage: string; webgl2: boolean | null;
           frames: number; buffer: string; contextLost: boolean; embedded: boolean;
-          mirror: string; snapshots: number; pixels: string;
-          reloads: number; firstShotMs: number }
+          mirror: string; mirrorMode: string; snapshots: number; pixels: string;
+          lit2d: string; litGPU: string; reloads: number; firstShotMs: number }
       | undefined;
     if (!b) return;
     const store = b.storage === 'memory' ? '内存存储' : b.storage === 'native' ? '原生存储' : '存储初始化中';
     const detail = `帧${b.frames} · ${b.buffer}${b.webgl2 === false ? ' · 无WebGL2' : ''}`;
+    const samp = `2D${b.lit2d}/GPU${b.litGPU}`;
     const secs = ((performance.now() - started) / 1000).toFixed(1);
+    // 老 iOS Safari 与内嵌 webview 都开镜像，不能再只看 embedded。
+    const mirroring = b.mirror !== 'off';
     let text: string;
     let bad = false;
     if (b.contextLost && b.reloads >= 1) {
@@ -223,24 +309,24 @@ export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay
     } else if (b.phase === 'failed') {
       text = `原版未启动：${b.error || '未知错误'} · ${detail}`;
       bad = true;
-    } else if (b.embedded && b.mirror === 'empty') {
-      text = `此预览不输出 WebGL 像素（抽样${b.pixels}）· 请用 Safari 打开 · ${secs}s`;
+    } else if (mirroring && b.mirror === 'empty') {
+      text = `画布无像素 · ${samp} · ${b.mirrorMode} · 点⚙诊断截图给我 · ${secs}s`;
       bad = true;
-    } else if (b.embedded && b.mirror === 'ok' && b.snapshots > 0) {
+    } else if (mirroring && (b.mirror === 'ok' || b.mirror === 'software') && b.snapshots > 0) {
       // 帧数停在个位数是原版按需渲染的正常行为，不是卡住。
-      text = `镜像出图 ✓ · ${store} · ${detail} · 像素${b.pixels} · 快照${b.snapshots} · 首图${b.firstShotMs}ms`;
-    } else if (b.embedded && b.mirror === 'pending') {
-      // 不再只写「镜像启动中」：把抽样结果和已等待时间说出来，一眼能分辨卡在哪。
-      text = `镜像等待首帧… · ${store} · ${detail} · 抽样${b.pixels} · ${secs}s`;
+      const how = b.mirror === 'software' ? '软件截图' : 'DOM镜像';
+      text = `${how}出图 ✓ · ${store} · ${detail} · ${samp} · 快照${b.snapshots} · 首图${b.firstShotMs}ms`;
+    } else if (mirroring && b.mirror === 'pending') {
+      text = `镜像等待首帧… · ${store} · ${detail} · ${samp} · ${b.mirrorMode} · ${secs}s`;
       if (performance.now() - started > 4000) bad = true;
     } else if (b.phase === 'ok' && b.frames < 3) {
       text = `已启动但主循环没跑（帧${b.frames}）· ${detail}`;
       bad = true;
     } else if (b.phase === 'ok' && b.buffer === '0×0') {
-      text = `画布尺寸 0×0 · ${store} · 请用 Safari 打开`;
+      text = `画布尺寸 0×0 · ${store} · 点⚙诊断`;
       bad = true;
     } else if (b.phase === 'ok') {
-      text = `原版已启动 · ${store} · ${detail}${b.embedded ? ' · 镜像启动中' : ''}`;
+      text = `原版已启动 · ${store} · ${detail}${mirroring ? ' · 镜像启动中' : ''}`;
     } else if (performance.now() - started > 6000) {
       text = `原版仍在加载… · ${store} · ${detail} · ${secs}s`;
       bad = true;
@@ -259,6 +345,10 @@ export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay
   $<HTMLButtonElement>('ha-reload').addEventListener('click', (e) => {
     e.stopPropagation();
     location.reload();
+  });
+  $<HTMLButtonElement>('ha-diag').addEventListener('click', (e) => {
+    e.stopPropagation();
+    dShow();
   });
 
   refresh();
