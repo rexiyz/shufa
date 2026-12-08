@@ -1,4 +1,5 @@
-import './compat'; // iPad 第五代 / iPadOS 16 Safari 兼容层（必须最先执行；独立目录，升级友好）
+import { bootFailed } from './addons/boot'; // 启动兜底：IndexedDB / 老 Safari，必须最先求值
+import './compat'; // iPad 第五代 / iPadOS 16 Safari 兼容层（独立目录，升级友好）
 import { App } from './app';
 import { setupEmbed } from './embed';
 import './styles.css';
@@ -11,6 +12,7 @@ setupEmbed(canvas);
 try {
   new App(canvas);
 } catch (e) {
+  bootFailed(e);
   canvas.remove();
   const box = document.createElement('div');
   box.className = 'fatal';

@@ -8,7 +8,7 @@
 import { state, saveState, DEFAULT_TOP } from './state';
 
 const CSS = `
-#hanmo-addons{position:fixed;left:20px;top:76px;z-index:2147483000;width:min(420px,92vw);
+#hanmo-addons{position:fixed;left:20px;top:76px;z-index:40;width:min(420px,92vw);
   font:12px/1.5 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:#ece7dc;
   background:rgba(24,22,19,.88);border:1px solid #4a4338;border-radius:12px;
   box-shadow:0 6px 24px rgba(0,0,0,.38);backdrop-filter:blur(12px);overflow:hidden;
@@ -86,6 +86,7 @@ export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay
           <label><input type="checkbox" id="ha-auto"> 换纸换字</label>
         </div>
       </div>
+      <div class="ha-status" id="ha-status"></div>
     </div>`;
   document.body.appendChild(box);
 
@@ -192,6 +193,39 @@ export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay
   }
   box.addEventListener('wheel', e => e.stopPropagation(), { passive: true });
   window.addEventListener('resize', () => place());
+
+  // 启动诊断：原版画布没起来时，浮层自己把原因说出来，不再「只见外挂」。
+  const statusEl = $<HTMLElement>('ha-status');
+  const started = performance.now();
+  const updateStatus = () => {
+    const b = (window as any).__hanmoBoot as
+      | { phase: string; error: string; storage: string; webgl2: boolean | null }
+      | undefined;
+    if (!b) return;
+    const store = b.storage === 'memory' ? '内存存储（本次会话有效）'
+      : b.storage === 'native' ? '原生存储' : '存储初始化中';
+    const gl = b.webgl2 === false ? ' · WebGL2 不可用' : '';
+    let text: string;
+    let bad = false;
+    if (b.phase === 'ok') {
+      text = `原版已启动 · ${store}${gl}`;
+    } else if (b.phase === 'failed') {
+      text = `原版未启动：${b.error || '未知错误'} · ${store}${gl}`;
+      bad = true;
+    } else if (performance.now() - started > 6000) {
+      text = `原版仍在加载… · ${store}${gl}（若一直如此请截图给我）`;
+      bad = true;
+    } else {
+      text = `原版启动中 · ${store}${gl}`;
+    }
+    if (statusEl.textContent !== text) {
+      statusEl.textContent = text;
+      statusEl.classList.toggle('ha-bad', bad);
+      place();
+    }
+  };
+  updateStatus();
+  window.setInterval(updateStatus, 1000);
 
   refresh();
   return { refresh };

@@ -92,3 +92,22 @@ git rebase main                   # 同样最多是 main.ts 两行 import，保�
 4. `apps/web/src/app.ts` → `store.create('试笔', 'sajin', ...)`
 
 详见 `apps/web/src/addons/README.md`。
+
+## 2026-12-08 二次修复（真机反馈）
+
+iPad 第 5 代 / iPadOS 16.7.16 上「只看见外挂浮层、原版空白」的根因是
+原版 `ArtworkStore` 的 `indexedDB.open` 在老 WebKit 上失败/挂起，
+`store.ready` 永不 resolve，画廊与书桌都不画；外挂是独立 DOM，所以只剩它。
+
+修复落在 **`addons/boot.ts`**（两个分支共用，main.ts 第一行 import）：
+内存版 IDB 兜底 + `onsuccess` setter 派发 + Compression Streams 直通 +
+`window.__hanmoBoot` 启动诊断 + `.fatal` 层级抬到浮层之上。
+`compat/` 里的 WebGL / polyfills / 低电量设置保持不变。
+
+模拟「禁用 IndexedDB」「open 永不返回」两种老 Safari 场景，
+配合原有的老 API 模拟，三种情况都是 `desk=true` / `boot.phase=ok` / 0 页面错误；
+`file://` 单文件预览和 http 托管产物都验证过。
+
+升级清单因此变成 5 处（见 `addons/README.md`）：第一行 boot import、
+addons install import、compat import（仅本分支）、`defaultSheet()` 的 sajin、
+「试笔」的 sajin。
