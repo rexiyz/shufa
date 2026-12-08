@@ -76,6 +76,15 @@ git rebase main                   # 同样最多是 main.ts 两行 import，保�
 真机上建议再开一次「大雪」样例：它带逐帧雪特效，A9 上仍会吃力，
 属于可预期的性能边界，不是兼容 bug。
 
+## 2026-12-09 四次修复：内嵌 webview 不合成 WebGL 图层
+
+真机截图 `帧4 · 768×948 · 非Safari环境` 表明：启动、存储、绘制都已正常，
+帧数停在个位数是原版按需渲染的正常行为，黑屏出在宿主 webview 的合成层。
+解法是 `addons/boot.ts` 的 **DOM 帧镜像**（把 WebGL 帧同步成全屏 `<img>`，
+`pointer-events:none`），本文件的 `webgl.ts` 相应在 `embedded` 环境给 context
+加 `preserveDrawingBuffer:true`。真 Safari 下两者都不启用。
+详见 `addons/README.md`「四次修复」。
+
 ## 2026-12-08 三次调整：兼容层两个分支共用
 
 真机反馈「还是只有外挂」后确认：main 分支在 iPad5 上会因

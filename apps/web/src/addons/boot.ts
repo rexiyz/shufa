@@ -26,8 +26,13 @@ export interface BootState {
   buffer: string;
   contextLost: boolean;
   glVersion: string;
-  /** 是否在第三方 App 的内嵌 webview 里（这类环境常禁用 WebGL2）。 */
+  /** 是否在第三方 App 的内嵌 webview 里（这类环境常不合成 WebGL 图层）。 */
   embedded: boolean;
+  /** DOM 镜像状态：off=不需要，ok=已出图，empty=WebGL 缓冲本身没像素。 */
+  mirror: 'off' | 'pending' | 'ok' | 'empty';
+  snapshots: number;
+  /** 抽样结果：非黑像素占比，用来区分「不合成」和「根本没画」。 */
+  pixels: string;
 }
 
 const boot: BootState = {
@@ -40,6 +45,9 @@ const boot: BootState = {
   contextLost: false,
   glVersion: '',
   embedded: false,
+  mirror: 'off',
+  snapshots: 0,
+  pixels: '?',
 };
 
 (globalThis as any).__hanmoBoot = boot;
@@ -288,16 +296,86 @@ export function reportCanvas(canvas: HTMLCanvasElement) {
     boot.webgl2 = false;
     if (!boot.error) boot.error = String(e instanceof Error ? e.message : e);
   }
-  boot.embedded = !/Safari/.test(navigator.userAgent) || /(?:CriOS|FxiOS|EdgiOS|QQBrowser|MicroMessenger)/.test(navigator.userAgent);
+  registerMirrorCanvas(canvas);
 }
 
-/** 只计数，不改行为：主循环若没跑，浮层能直接说出来。 */
+// MARK: WebGL 帧镜像
+//
+// 有些第三方 App 的「代码/预览」内嵌 webview 能创建 WebGL2、能执行绘制命令、
+// 不报任何错，但就是不把 WebGL 图层合成到页面上 —— 表现为 DOM 浮层正常、
+// 画布整块纯黑（真机截图：帧4 · 768×948 · 非Safari环境）。
+//
+// 这里在原版每次绘制刚结束（同一个 rAF 回调内，合成之前）把主画布快照成
+// 普通 JPEG，贴到一张覆盖全屏的 <img> 上。图片层是 DOM，宿主一定会合成。
+// pointer-events:none 保证手写事件仍落到 WebGL 画布上，镜像只是「看得见」。
+// 只统计帧数、只在内嵌环境启用，真 Safari / 桌面浏览器完全不受影响。
+
+let mirrorCanvas: HTMLCanvasElement | null = null;
+let mirrorImg: HTMLImageElement | null = null;
+let sampleCanvas: HTMLCanvasElement | null = null;
+let lastShot = 0;
+
+function registerMirrorCanvas(canvas: HTMLCanvasElement) {
+  mirrorCanvas = canvas;
+  if (!boot.embedded) return;
+  boot.mirror = 'pending';
+
+  mirrorImg = document.createElement('img');
+  mirrorImg.id = 'ha-gl-mirror';
+  mirrorImg.alt = '';
+  mirrorImg.style.cssText =
+    'position:fixed;inset:0;width:100%;height:100%;object-fit:fill;' +
+    'pointer-events:none;z-index:2;display:none;background:#1b1c1d';
+  document.body.appendChild(mirrorImg);
+
+  sampleCanvas = document.createElement('canvas');
+  sampleCanvas.width = 32;
+  sampleCanvas.height = 32;
+}
+
+/** 把主画布缩到 32×32 抽样，判断 WebGL 缓冲里到底有没有像素。 */
+function samplePixels(): number {
+  if (!mirrorCanvas || !sampleCanvas) return 0;
+  try {
+    const ctx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return 0;
+    ctx.drawImage(mirrorCanvas, 0, 0, 32, 32);
+    const d = ctx.getImageData(0, 0, 32, 32).data;
+    let lit = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      // 黑色背景 #1b1c1d 与透明都算「没画面」
+      if (d[i] > 42 || d[i + 1] > 42 || d[i + 2] > 42) lit++;
+    }
+    return lit / (32 * 32);
+  } catch { return 0; }
+}
+
+/** 只计数 + 在回调刚画完时抓帧，不改原版任何行为。 */
 function countFrames() {
   const orig = window.requestAnimationFrame.bind(window);
-  window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+  window.requestAnimationFrame = (cb: FrameRequestCallback) => orig((t) => {
     boot.frames++;
-    return orig(cb);
-  };
+    cb(t);
+    if (!boot.embedded || !mirrorCanvas || !mirrorImg) return;
+    // 前几帧每次都抓，尽快出图；之后节流，避免 iPad5 上编码太频繁。
+    const now = performance.now();
+    if (boot.frames > 4 && now - lastShot < 300) return;
+    lastShot = now;
+    try {
+      const lit = samplePixels();
+      boot.pixels = `${Math.round(lit * 100)}%`;
+      if (lit < 0.01) {
+        boot.mirror = 'empty';
+        return;
+      }
+      const url = mirrorCanvas.toDataURL('image/jpeg', 0.72);
+      if (url.length < 2000) return; // 明显是空图
+      mirrorImg.src = url;
+      mirrorImg.style.display = 'block';
+      boot.mirror = 'ok';
+      boot.snapshots++;
+    } catch { /* 快照失败：保持 WebGL 原样 */ }
+  });
 }
 
 /** WebGL 上下文丢失：原版只 preventDefault 等 restored，老设备上常常等不到。 */
@@ -316,6 +394,11 @@ function watchContextLoss() {
 }
 
 export function installBoot() {
+  // 必须在 App 构造之前定好：compat/webgl.ts 建 WebGL context 时要读它。
+  const ua = navigator.userAgent;
+  boot.embedded = !/Safari/.test(ua) || /(?:CriOS|FxiOS|EdgiOS|QQBrowser|MicroMessenger)/.test(ua);
+  if (boot.embedded) boot.mirror = 'pending';
+
   installIndexedDBFallback();
   installCompressionFallback();
   countFrames();

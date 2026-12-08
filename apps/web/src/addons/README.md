@@ -50,6 +50,33 @@
 全部 `desk=true`、`fatal=false`、`frames>10`、`buffer=1024×768`、`loseContext=()=>{}`、
 0 页面错误；http 托管与 `file://` 单文件都跑过。
 
+## 2026-12-08 四次修复：「非Safari环境 · 帧4 · 768×948」仍全黑
+
+真机截图的状态行给出了决定性信息：`原版已启动 · 原生存储 · 帧4 · 768×948 · 非Safari环境`。
+
+- **帧4 不是卡死**：原版是按需渲染（`frame()` 末尾只有 `wantsFrame / flight / desk.active`
+  才继续 `invalidate()`），书桌静止时画完就停，帧数停在个位数是设计如此。
+- **768×948 不是 0×0**：画布尺寸正常。
+- **没有任何 JS 错误**：绘制命令全部提交成功。
+
+所以黑屏锁定为：**第三方 App「代码/预览」内嵌 webview 不把 WebGL 图层合成到页面上**。
+DOM 浮层正常、canvas 整块纯黑 —— 这是宿主环境的限制，不是应用逻辑错误。
+
+修法是绕开合成层，加一层 **DOM 帧镜像**（`boot.ts`）：
+- 在原版每次绘制刚结束（同一个 rAF 回调内、合成之前）把主画布快照成 JPEG，
+  贴到覆盖全屏的 `<img id="ha-gl-mirror">`；图片是 DOM，宿主一定会合成。
+- `pointer-events:none`，手写事件仍落到 WebGL 画布；前 4 帧每帧抓，之后 300ms 节流。
+- `compat/webgl.ts` 在内嵌环境给 context 加 `preserveDrawingBuffer:true`，保证快照读得到。
+- 32×32 像素抽样自检：有画面 → `mirror=ok` 并显示；缓冲本身空 → `mirror=empty`，
+  浮层明确写「此预览不输出 WebGL 像素，请用 Safari 打开」，不再让人猜。
+- **只在非 Safari 内嵌环境启用**；真 iPad Safari / 桌面浏览器 `embedded=false`，
+  完全不创建镜像、不改 context 属性。
+
+验证（宿主 webview UA + 真 iPadOS 16.7.16 UA 对照）：
+- webview：原生存储 / 禁用 IDB 两种都 `mirror=ok`、像素抽样 100%、img 已解码显示、0 错误
+- 真 Safari：`mirror=off`、无镜像节点、0 错误（零影响）
+- 交互：点「换」+ 手写一笔后，快照数 3→39、图片内容长度 48KB→91KB，镜像跟得上书写
+
 ## 这些默认是怎么落的
 
 | 默认 | 落点 | 是否动了原版 |
