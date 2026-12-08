@@ -33,7 +33,16 @@ export interface BootState {
   snapshots: number;
   /** 抽样结果：非黑像素占比，用来区分「不合成」和「根本没画」。 */
   pixels: string;
+  /** 本次会话因上下文丢失而重载的次数（上限 1，防止无限刷新）。 */
+  reloads: number;
+  /** 首张镜像出图耗时（ms），-1 = 还没出图。 */
+  firstShotMs: number;
 }
+
+const RELOAD_KEY = 'hanmo.boot.reloadCount';
+const readReloads = (): number => {
+  try { return Number(sessionStorage.getItem(RELOAD_KEY) || 0) || 0; } catch { return 0; }
+};
 
 const boot: BootState = {
   phase: 'loading',
@@ -48,7 +57,11 @@ const boot: BootState = {
   mirror: 'off',
   snapshots: 0,
   pixels: '?',
+  reloads: readReloads(),
+  firstShotMs: -1,
 };
+
+const startedAt = performance.now();
 
 (globalThis as any).__hanmoBoot = boot;
 
@@ -314,6 +327,72 @@ let mirrorCanvas: HTMLCanvasElement | null = null;
 let mirrorImg: HTMLImageElement | null = null;
 let sampleCanvas: HTMLCanvasElement | null = null;
 let lastShot = 0;
+let lastSig = '';
+let quietShots = 0;
+let redrawTries = 0;
+
+/** 把主画布缩到 32×32 抽样：有画面吗、以及一个短内容签名（避免无谓换图）。 */
+function samplePixels(): { lit: number; sig: string } {
+  if (!mirrorCanvas || !sampleCanvas) return { lit: 0, sig: '' };
+  try {
+    const ctx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return { lit: 0, sig: '' };
+    ctx.drawImage(mirrorCanvas, 0, 0, 32, 32);
+    const d = ctx.getImageData(0, 0, 32, 32).data;
+    let lit = 0, sig = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      // 黑色背景 #1b1c1d 与透明都算「没画面」
+      if (d[i] > 42 || d[i + 1] > 42 || d[i + 2] > 42) lit++;
+      // 每通道降到 16 级：抗墨迹风干/玻璃动画的亚像素噪声，避免静止时误判「画面变了」。
+      sig = (sig * 31 + (d[i] >> 4) + (d[i + 1] >> 4) * 3 + (d[i + 2] >> 4) * 7) >>> 0;
+    }
+    return { lit: lit / (32 * 32), sig: String(sig) };
+  } catch { return { lit: 0, sig: '' }; }
+}
+
+/** 抓一帧贴到 DOM 图片层。不依赖原版是否继续请求 rAF —— 独立轮询兜底。 */
+function captureFrame(force = false) {
+  if (!boot.embedded || !mirrorCanvas || !mirrorImg) return;
+  const now = performance.now();
+  // 画面安静时降到 ~600ms 一次，写字时保持 ~260ms；A9 上少做 GPU 读回和 JPEG 编码。
+  const interval = quietShots > 2 ? 600 : 260;
+  if (!force && now - lastShot < interval) return;
+  lastShot = now;
+  try {
+    const { lit, sig } = samplePixels();
+    boot.pixels = `${Math.round(lit * 100)}%`;
+
+    if (lit < 0.01) {
+      // 缓冲里没东西：可能是 preserveDrawingBuffer 没生效、或原版还没画完。
+      // 主动发 resize（App 监听 resize → invalidate）请它重画一帧，最多试 3 次。
+      if (redrawTries < 3) {
+        redrawTries++;
+        window.dispatchEvent(new Event('resize'));
+        boot.mirror = 'pending';
+      } else {
+        boot.mirror = 'empty';
+        boot.error = 'WebGL 缓冲无像素（宿主未输出画布内容）';
+      }
+      return;
+    }
+
+    // 内容没变就不换 img.src：避免反复解码造成「一直在刷新」的闪烁感。
+    if (!force && sig === lastSig && boot.snapshots > 0) {
+      quietShots = Math.min(10, quietShots + 1);
+      return;
+    }
+    quietShots = 0;
+    lastSig = sig;
+
+    const url = mirrorCanvas.toDataURL('image/jpeg', 0.72);
+    if (url.length < 2000) return; // 明显是空图
+    mirrorImg.src = url;
+    mirrorImg.style.display = 'block';
+    if (boot.firstShotMs < 0) boot.firstShotMs = Math.round(now - startedAt);
+    boot.mirror = 'ok';
+    boot.snapshots++;
+  } catch { /* 快照失败：保持 WebGL 原样 */ }
+}
 
 function registerMirrorCanvas(canvas: HTMLCanvasElement) {
   mirrorCanvas = canvas;
@@ -331,66 +410,62 @@ function registerMirrorCanvas(canvas: HTMLCanvasElement) {
   sampleCanvas = document.createElement('canvas');
   sampleCanvas.width = 32;
   sampleCanvas.height = 32;
+
+  // 上一版卡在「镜像启动中」的原因：这里直到 1.2s 后才注册，
+  // 而原版按需渲染，注册前的几帧全被跳过、注册后又没有新帧 → 永远 pending。
+  // 现在立刻抓一次，并用独立定时器兜底，完全不依赖 rAF 是否继续。
+  window.setTimeout(() => captureFrame(true), 50);
+  window.setTimeout(() => captureFrame(true), 450);
+  window.setInterval(() => captureFrame(false), 300);
 }
 
-/** 把主画布缩到 32×32 抽样，判断 WebGL 缓冲里到底有没有像素。 */
-function samplePixels(): number {
-  if (!mirrorCanvas || !sampleCanvas) return 0;
-  try {
-    const ctx = sampleCanvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return 0;
-    ctx.drawImage(mirrorCanvas, 0, 0, 32, 32);
-    const d = ctx.getImageData(0, 0, 32, 32).data;
-    let lit = 0;
-    for (let i = 0; i < d.length; i += 4) {
-      // 黑色背景 #1b1c1d 与透明都算「没画面」
-      if (d[i] > 42 || d[i + 1] > 42 || d[i + 2] > 42) lit++;
-    }
-    return lit / (32 * 32);
-  } catch { return 0; }
-}
-
-/** 只计数 + 在回调刚画完时抓帧，不改原版任何行为。 */
+/** 只计数 + 在回调刚画完时顺手抓帧（写字时镜像更跟手），不改原版任何行为。 */
 function countFrames() {
   const orig = window.requestAnimationFrame.bind(window);
   window.requestAnimationFrame = (cb: FrameRequestCallback) => orig((t) => {
     boot.frames++;
     cb(t);
-    if (!boot.embedded || !mirrorCanvas || !mirrorImg) return;
-    // 前几帧每次都抓，尽快出图；之后节流，避免 iPad5 上编码太频繁。
-    const now = performance.now();
-    if (boot.frames > 4 && now - lastShot < 300) return;
-    lastShot = now;
-    try {
-      const lit = samplePixels();
-      boot.pixels = `${Math.round(lit * 100)}%`;
-      if (lit < 0.01) {
-        boot.mirror = 'empty';
-        return;
-      }
-      const url = mirrorCanvas.toDataURL('image/jpeg', 0.72);
-      if (url.length < 2000) return; // 明显是空图
-      mirrorImg.src = url;
-      mirrorImg.style.display = 'block';
-      boot.mirror = 'ok';
-      boot.snapshots++;
-    } catch { /* 快照失败：保持 WebGL 原样 */ }
+    captureFrame(false);
   });
 }
 
 /** WebGL 上下文丢失：原版只 preventDefault 等 restored，老设备上常常等不到。 */
 function watchContextLoss() {
+  // 关键：整个会话最多自动重载一次。老 webview 里丢了 context 重载后又丢，
+  // 会变成「一直很慢、看起来反复刷新」的死循环 —— 用户这次的观察不是错觉。
   document.addEventListener('webglcontextlost', (e) => {
     boot.contextLost = true;
     boot.error = 'WebGL 上下文丢失（GPU 资源被回收）';
     if (boot.phase === 'ok') boot.phase = 'failed';
     const t = e.target as HTMLCanvasElement;
-    // 给浏览器一点时间自己恢复；没恢复就自动重载一次。
+
+    const already = boot.reloads >= 1;
+    if (already) {
+      boot.error = 'WebGL 上下文反复丢失（已停止自动重载）· 请用 Safari 打开';
+      return; // 不再 reload，页面留在可诊断状态
+    }
+
     window.setTimeout(() => {
       const gl = t && t.getContext ? (t.getContext('webgl2') as WebGL2RenderingContext | null) : null;
-      if (!gl || gl.isContextLost()) location.reload();
+      if (!gl || gl.isContextLost()) {
+        boot.reloads = 1;
+        try { sessionStorage.setItem(RELOAD_KEY, '1'); } catch { /* 隐私模式 */ }
+        location.reload();
+      } else {
+        boot.contextLost = false;
+        boot.error = '';
+        boot.phase = 'ok';
+      }
     }, 1800);
   }, true);
+
+  // 平稳跑过 8 秒就认为这次启动是健康的，清掉标记，让以后真偶发丢失还能重载一次。
+  window.setTimeout(() => {
+    if (!boot.contextLost && boot.phase === 'ok') {
+      boot.reloads = 0;
+      try { sessionStorage.removeItem(RELOAD_KEY); } catch { /* ignore */ }
+    }
+  }, 8000);
 }
 
 export function installBoot() {
