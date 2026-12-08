@@ -8,6 +8,41 @@
 - **换**：浮层「换」＝换一个常用字 **+ 铺一张干净的新纸**（复用原版换纸动画，清掉上一张墨迹）。
 - 满墨、随机常用字半透明临摹、浮层可拖动等保持原样。
 
+## 2026-12-09 九次修复：能写字了，但笔画有延迟
+
+黑屏修好后真机反馈「笔画有延迟」。两个叠加原因：
+
+1. **DOM 镜像太重**：旧版 `countFrames()` 每个 rAF 回调都跑 `captureFrame(true)`，
+   内含 `sampleGL()` 的同步 `gl.readPixels`（等 GPU）与全屏 `toDataURL`
+   同步 JPEG 编码；A9 上一帧阻塞上百毫秒，手写采样被挤掉。诊断面板展开时
+   还会每 2s 再做一次 GPU 读回。满墨兜底定时器 150ms 唤醒一次也是主线程噪声。
+2. **默认「最防抖」本身让笔迹慢跟**：`packages/core/src/stroke.ts` 的低通
+   `steady = stabilizer² × 0.11`，默认 `stabilizer=1` → 约 0.11s 跟随。
+
+**改动（只在 `ipad5-compat`，`main` 不动）：**
+
+- `boot.ts`：rAF 回调只计数 + 渲染异常兜底，**首图之后不再抓帧**；
+  `captureFrame` 改为 32×32 轻量抽样 + 签名去重，GPU 读回每 2s 最多一次，
+  诊断抽样在书写时直接返回缓存；截图改为**降采样 + `toBlob` 异步**
+  （书写时最长边 640、静止 1024），带防重入与 600ms 超时解锁，
+  不再用同步全屏 `toDataURL`；首图/切换/抬笔恢复不依赖 rAF（原版按需渲染，
+  静止后可能一帧都不请求）。
+- 新增 `watchWriting()`：书写期间不读 GPU、不做同步编码；浮层新增「镜像」按钮
+  三态 **自动（默认，轻量高频镜像约 80ms）/ 关（WebGL 直出、零截图、最跟手）/
+  开（持续镜像）**，即时生效并持久化到 `state.mirror`。
+- 浮层新增「跟手」滑杆，直接调原版 `session.setStabilizer(v)`
+  （同时更新 `brushState`、`localStorage` 和原版面板）；默认手感仍是原先的
+  「最沉稳 + 最防抖」，由用户自己拖，不擅自改既定默认值。
+- `full-ink.ts` 兜底定时器 150ms → 1000ms。
+
+**验证**（真机 UA 模拟、计数器挂 `readPixels` / `toDataURL` / `toBlob`）：
+- 自动模式书写期间：`readPixels 0`、`toDataURL 0`、`toBlob 8`（异步）、
+  帧 61 正常推进、镜像持续更新、0 报错
+- 切「镜像·关」：书写期间三项计数全 0，状态行 `WebGL 直出 ✓ 零截图（最跟手）`
+- 切「镜像·开」：复用已有帧立即恢复显示，状态不再卡「等待首帧」
+- 「跟手」拖到 0.25：`localStorage` 与 `brushState.stabilizer` 同步生效
+- 新 iPhone UA 与 `main` 干净版：完全无镜像、0 异常
+
 ## 2026-12-08 八次修复：堆栈到手，真因是 `texImage2D` 不吃 OffscreenCanvas
 
 23:48–23:49 六张诊断终于给出完整堆栈（iPad 16.7.16 内嵌 WKWebView 与

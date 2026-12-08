@@ -30,8 +30,8 @@ export interface BootState {
   glVersion: string;
   /** 是否在第三方 App 的内嵌 webview 里（这类环境常不合成 WebGL 图层）。 */
   embedded: boolean;
-  /** DOM 镜像状态：off=不需要，ok=普通截图，software=readPixels 软件截图，empty=GPU 也无像素。 */
-  mirror: 'off' | 'pending' | 'ok' | 'software' | 'empty';
+  /** DOM 镜像状态：off=完全直出，live=书写时高频轻量镜像，ok/software=静止帧。 */
+  mirror: 'off' | 'live' | 'pending' | 'ok' | 'software' | 'empty';
   snapshots: number;
   /** 抽样结果：非黑像素占比，用来区分「不合成」和「根本没画」。 */
   pixels: string;
@@ -52,6 +52,12 @@ export interface BootState {
   jsWhere: string;
   /** L3 渲染诊断单独存，绝不覆盖真正的 JS 异常。 */
   mirrorError: string;
+  /** 镜像策略：auto=书写时直出/静止时镜像；on=持续镜像；off=完全直出。 */
+  mirrorChoice: 'auto' | 'on' | 'off';
+  /** 手指是否正落在画布上（书写中不做任何截图/GPU 读回）。 */
+  writing: boolean;
+  /** 纹理上传兜底统计（compat 层写入）。 */
+  texSafe?: { offscreenDisabled: boolean; converted: number; fallbacks: number };
 }
 
 const RELOAD_KEY = 'hanmo.boot.reloadCount';
@@ -81,6 +87,8 @@ const boot: BootState = {
   jsError: '',
   jsWhere: '',
   mirrorError: '',
+  mirrorChoice: 'auto',
+  writing: false,
 };
 
 const startedAt = performance.now();
@@ -384,17 +392,51 @@ export function reportCanvas(canvas: HTMLCanvasElement) {
 let mirrorCanvas: HTMLCanvasElement | null = null;
 let mirrorImg: HTMLImageElement | null = null;
 let sampleCanvas: HTMLCanvasElement | null = null;
+let shotCanvas: HTMLCanvasElement | null = null;
 let lastAttempt = 0;
 let lastSuccess = 0;
 let lastSrcUpdate = 0;
+let lastGpuProbe = 0;
+let lastObjectUrl = '';
 let lastSig = '';
 let quietShots = 0;
 let redrawTries = 0;
 let softwareTries = 0;
 let cssHackDone = false;
+let writeEndTimer = 0;
+let recoveryTimer = 0;
+let inputHooksDone = false;
 
-/** 老 iOS（iPadOS ≤16.x）或内嵌 webview 才开镜像；新设备 / 桌面零影响。 */
-const mirrorEnabled = () => boot.embedded || boot.oldIOS;
+/**
+ * 延迟修正：auto = 只在「内嵌 webview / 老 iOS」需要镜像时启用，
+ * 且**书写期间暂停镜像**（见 watchWriting），让 WebGL 画布实时显示。
+ * on = 强制持续镜像（给确实不合成 WebGL 图层的宿主）；off = 完全直出。
+ */
+function mirrorEnabled(): boolean {
+  if (boot.mirrorChoice === 'off') return false;
+  if (boot.mirrorChoice === 'on') return true;
+  return boot.embedded || boot.oldIOS;
+}
+
+/** 浮层「镜像」按钮调用，即时生效，不用重载。 */
+export function setMirror(choice: 'auto' | 'on' | 'off') {
+  boot.mirrorChoice = choice;
+  const on = mirrorEnabled();
+  boot.mirrorMode = !on ? '关（直出）' : choice === 'on' ? '持续镜像'
+    : boot.embedded ? '自动·轻量高频镜像' : '自动·老iOS';
+  if (!on) {
+    if (mirrorImg) mirrorImg.style.display = 'none';
+    boot.mirror = 'off';
+  } else {
+    ensureMirror();
+    if (mirrorImg && boot.snapshots > 0) mirrorImg.style.display = 'block';
+    // 已有静止帧就直接复用，别把状态挂回 pending 让用户以为又没出图。
+    boot.mirror = boot.snapshots > 0 ? 'ok' : 'pending';
+    window.dispatchEvent(new Event('resize'));
+    [30, 260, 720].forEach((ms) => window.setTimeout(() => captureFrame(false, true), ms));
+  }
+  dlog(`镜像策略 → ${choice} · ${boot.mirrorMode}`);
+}
 
 function glOf(canvas: HTMLCanvasElement | null): WebGL2RenderingContext | null {
   if (!canvas) return null;
@@ -482,105 +524,179 @@ function applyCompositingHack() {
   dlog('L3 注入合成层 CSS translateZ(0)');
 }
 
-// 诊断面板要显示两条独立抽样，注册给 diagnostics.ts（只读，不改状态）
+// 诊断面板要显示两条独立抽样。书写时直接给缓存值：
+// gl.readPixels 是同步 GPU 读回，展开诊断面板时每 2s 一次也会让笔迹顿一下。
+let lastSample = { via2D: -1, viaGPU: -1 };
 registerSampler(() => {
+  if (boot.writing) return lastSample;
   const a = samplePixels();
   const g = sampleGL();
-  return { via2D: a.lit, viaGPU: g.lit };
+  lastSample = { via2D: a.lit, viaGPU: g.lit };
+  return lastSample;
 });
 
-/** 抓一帧贴到 DOM 图片层。rAF 内优先，定时器只作「没有新帧」时的兜底。 */
+/** 异步、降采样编码：toDataURL 是同步全屏 JPEG 编码，A9 上一帧能卡几百 ms。 */
+let encoding = false;
+function encodeShot(canvas: HTMLCanvasElement, cb: (url: string) => void, fast = false) {
+  if (encoding) return; // 一次只跑一个异步编码，别在 A9 上堆任务
+  encoding = true;
+  let done = false;
+  const finish = (u: string | null) => {
+    encoding = false;
+    // 注意：URL.createObjectURL 只有几十字符，不能用 dataURL 的「长度 >= 2000」判断。
+    if (u) cb(u);
+  };
+  try {
+    if (!shotCanvas) shotCanvas = document.createElement('canvas');
+    const long = Math.max(canvas.width, canvas.height);
+    // 书写时缩到最长边 640：JPEG 编码量降到约 1/2，A9 上明显更快；
+    // 静止帧保留 1024，字帖和纸纹更清楚。
+    const cap = fast ? 640 : 1024;
+    const k = long > cap ? cap / long : 1;
+    const w = Math.max(1, Math.round(canvas.width * k));
+    const h = Math.max(1, Math.round(canvas.height * k));
+    shotCanvas.width = w; shotCanvas.height = h;
+    const ctx = shotCanvas.getContext('2d');
+    if (ctx) {
+      ctx.drawImage(canvas, 0, 0, w, h);
+      if (typeof shotCanvas.toBlob === 'function') {
+        shotCanvas.toBlob((blob) => {
+          if (done) return;
+          done = true;
+          if (!blob) { encoding = false; return; }
+          if (lastObjectUrl) { try { URL.revokeObjectURL(lastObjectUrl); } catch { /* ignore */ } }
+          const u = URL.createObjectURL(blob);
+          lastObjectUrl = u;
+          finish(u);
+        }, 'image/jpeg', 0.72);
+        // 老 WebKit 偶发不回调：600ms 后解锁，绝不让 encoding 永久卡住后续帧。
+        window.setTimeout(() => {
+          if (done) return;
+          done = true;
+          encoding = false;
+        }, 600);
+        return;
+      }
+      encoding = false;
+      const u = shotCanvas.toDataURL('image/jpeg', 0.72);
+      finish(u);
+      return;
+    }
+  } catch { /* 落到下面的同步兜底 */ }
+  encoding = false;
+  try {
+    const u = canvas.toDataURL('image/jpeg', 0.72);
+    finish(u);
+  } catch { /* 宿主不支持编码：保持上一帧 */ }
+}
+
+function applyShot(url: string, mode: 'ok' | 'software') {
+  if (!mirrorEnabled() || !mirrorImg) return;
+  mirrorImg.src = url;
+  mirrorImg.style.display = 'block';
+  const now = performance.now();
+  lastSrcUpdate = now;
+  lastSuccess = now;
+  redrawTries = 0;
+  if (boot.firstShotMs < 0) {
+    boot.firstShotMs = Math.round(now - startedAt);
+    dlog(`首图 ${boot.firstShotMs}ms · ${mode} · 2D${boot.lit2d}/GPU${boot.litGPU}`);
+  }
+  boot.mirror = mode;
+  boot.snapshots++;
+}
+
+/**
+ * 抓一帧。延迟修正（上一版在 iPad5 上写字明显拖沓）的核心约束：
+ *   - 书写期间（auto）**一次都不抓**：不做 sampleGL 的 GPU 同步读回、
+ *     不做全屏 JPEG 编码、不换 img.src，也不在 rAF 回调里做任何额外工作；
+ *   - 静止时只做 32×32 的 drawImage 抽样，签名不变立即返回；
+ *   - gl.readPixels 只在 L1 连续读不到时、每 2s 最多一次；
+ *   - 截图走降采样 + toBlob 异步，主线程不被编码阻塞。
+ */
 function captureFrame(fromRAF: boolean, force = false) {
   if (!mirrorEnabled() || !mirrorCanvas || !mirrorImg) return;
-  // 图 1/3 的设备诊断：L3 放弃每 600ms 一条，从 40s 持续到 128s（上百次），
-  // 每次都 dispatchEvent(resize) 逼原版重画 —— 这就是「反复刷新 / 很卡」的直接来源。
-  // 判过「宿主无像素」之后就彻底静止；只有用户点「镜像」按钮（force）才重试。
+  // 判过「宿主无像素」之后就彻底静止；只有 force（按钮/抬笔）才重试。
   if (boot.mirror === 'empty' && !force) return;
+  if (boot.mirrorChoice === 'off' && !force) return; // 完全直出：零截图开销
   const now = performance.now();
-  // 关键修复：上一版定时器在 rAF 外读到空缓冲后仍更新 lastShot，把节流占掉，
-  // 于是真机上唯一能读到像素的「rAF 内、绘制刚结束」那次读取被跳过 → 永远抽样 0%。
-  // 现在只有成功出图才记 lastSuccess；rAF 内读取只受 90ms 限速。
-  if (fromRAF && !force && now - lastAttempt < 90) return;
-  if (!fromRAF && !force && boot.snapshots > 0 && now - lastSuccess < 900) return;
+  // 首图前 rAF 内必须抓（rAF 外常读到空缓冲）；首图之后：
+  //   静止 → rAF 内立即返回；书写 → 允许高频轻量抓帧。
+  if (fromRAF && !force && boot.snapshots > 0 && !boot.writing) return;
+  const gap = boot.writing ? 45 : 120;
+  if (fromRAF && !force && now - lastAttempt < gap) return;
+  if (!fromRAF && !force && boot.snapshots > 0 && now - lastSuccess < (boot.writing ? 400 : 900)) return;
   lastAttempt = now;
   try {
     const a = samplePixels();
-    const g = sampleGL();
     boot.lit2d = `${Math.round(a.lit * 100)}%`;
-    boot.litGPU = `${Math.round(g.lit * 100)}%`;
     boot.pixels = boot.lit2d;
 
-    let url: string | null = null;
-    let mode: 'ok' | 'software' = 'ok';
-
     if (a.lit >= 0.01) {
-      // L1：canvas 能读回 → 直接截图
-      if (!force && a.sig === lastSig && boot.snapshots > 0) {
+      // L1：内容没变就不换图，避免反复解码造成的闪烁。
+      if (!force && !boot.writing && a.sig === lastSig && boot.snapshots > 0) {
         quietShots = Math.min(10, quietShots + 1);
         lastSuccess = now;
-        return; // 内容没变，不换 img.src，避免闪烁
+        return;
       }
       quietShots = 0;
       lastSig = a.sig;
-      // 墨迹风干 / 玻璃高光会让像素缓慢变化，签名仍可能被判「变了」。
-      // 给 img.src 一个最小间隔，A9 上少做 JPEG 编码与解码，也不闪。
-      if (!force && now - lastSrcUpdate < 320) { lastSuccess = now; return; }
-      const u = mirrorCanvas.toDataURL('image/jpeg', 0.72);
-      if (u.length >= 2000) url = u;
-    } else if (g.lit >= 0.01 && g.gl && softwareTries < 40) {
-      // L2：GPU 有画面但 preserveDrawingBuffer / canvas 读不回 → 软件截图
-      softwareTries++;
-      const u = softwareShot(g.gl);
-      if (u && u.length >= 2000) { url = u; mode = 'software'; }
+      const minGap = boot.writing ? 80 : 320;
+      if (!force && now - lastSrcUpdate < minGap) { lastSuccess = now; return; }
+      encodeShot(mirrorCanvas, (u) => applyShot(u, 'ok'), boot.writing);
+      return;
     }
 
-    if (!url) {
-      // L3：两条抽样都没画面。最多请原版重画 2 次，然后彻底静止。
-      applyCompositingHack();
-      if (redrawTries < 2) {
-        redrawTries++;
-        window.dispatchEvent(new Event('resize'));
-        boot.mirror = 'pending';
-      } else {
-        boot.mirror = 'empty';
-        // 真实 JS 异常比「宿主没像素」有价值得多：前几轮就是被这句覆盖，
-        // 才在 TypeError 上瞎猜了好几轮。现在只写独立字段。
-        boot.mirrorError = g.lit > 0 ? 'GPU有像素但canvas读不回' : 'GPU 缓冲无像素（宿主未执行绘制）';
-        dlog('L3 停止重试（不再 dispatch resize）· ' + boot.mirrorError);
+    // L1 空：GPU 抽样只在这里做，且每 2s 最多一次（诊断面板另有缓存）。
+    let gpuLit = 0;
+    if (now - lastGpuProbe > 2000) {
+      lastGpuProbe = now;
+      const g = sampleGL();
+      gpuLit = g.lit;
+      boot.litGPU = `${Math.round(g.lit * 100)}%`;
+      if (g.lit >= 0.01 && g.gl && softwareTries < 8) {
+        softwareTries++;
+        const u = softwareShot(g.gl);
+        if (u && u.length >= 2000) { applyShot(u, 'software'); return; }
+      }
+    }
+
+    // 强制探测（启动/抬笔/按钮）没读到 2D 像素时，再试一次 GPU 软件截图；
+    // 不立刻走 L3，避免把首图误判成 empty。
+    if (force) {
+      const g2 = sampleGL();
+      if (g2.lit >= 0.01 && g2.gl) {
+        const u2 = softwareShot(g2.gl);
+        if (u2 && u2.length >= 2000) { applyShot(u2, 'software'); }
       }
       return;
     }
 
-    mirrorImg.src = url;
-    mirrorImg.style.display = 'block';
-    lastSrcUpdate = now;
-    lastSuccess = now;
-    redrawTries = 0;
-    if (boot.firstShotMs < 0) {
-      boot.firstShotMs = Math.round(now - startedAt);
-      dlog(`首图 ${boot.firstShotMs}ms · ${mode} · 2D${boot.lit2d}/GPU${boot.litGPU}`);
+    // L3：最多请原版重画 2 次，然后彻底静止，不再 dispatch resize 风暴。
+    applyCompositingHack();
+    if (redrawTries < 2) {
+      redrawTries++;
+      window.dispatchEvent(new Event('resize'));
+      boot.mirror = 'pending';
+    } else if (boot.snapshots === 0) {
+      // 首图还没出过：只是时机问题，保持 pending 让后面的帧继续尝试，
+      // 绝不判 empty —— 判了就再也不会有非 force 抓帧。
+      boot.mirror = 'pending';
+    } else {
+      boot.mirror = 'empty';
+      boot.mirrorError = gpuLit > 0 ? 'GPU有像素但canvas读不回' : 'GPU 缓冲无像素（宿主未执行绘制）';
+      dlog('L3 停止重试 · ' + boot.mirrorError);
     }
-    if (boot.mirror !== mode) dlog(`镜像模式 → ${mode}`);
-    boot.mirror = mode;
-    boot.snapshots++;
   } catch (e) {
     dlog('capture 异常 ' + String(e).slice(0, 60));
   }
 }
 
-function registerMirrorCanvas(canvas: HTMLCanvasElement) {
-  mirrorCanvas = canvas;
-  if (!mirrorEnabled()) {
-    boot.mirror = 'off';
-    boot.mirrorMode = 'off（新设备/桌面）';
-    return;
-  }
-  boot.mirror = 'pending';
-  boot.mirrorMode = boot.embedded
-    ? (boot.oldIOS ? '内嵌webview + 老iOS' : '内嵌webview')
-    : '老iOS Safari';
-  dlog(`注册镜像 · ${boot.mirrorMode} · canvas ${canvas.width}×${canvas.height}`);
+let mirrorHooksDone = false;
 
+/** 幂等创建镜像层；运行时把「镜像」从关切到开也能即时启用。 */
+function ensureMirror() {
+  if (!mirrorCanvas || mirrorImg) return;
   mirrorImg = document.createElement('img');
   mirrorImg.id = 'ha-gl-mirror';
   mirrorImg.alt = '';
@@ -593,22 +709,42 @@ function registerMirrorCanvas(canvas: HTMLCanvasElement) {
   sampleCanvas.width = 32;
   sampleCanvas.height = 32;
 
-  // 立刻抓两次出首图；之后 1.2s 一次只作兜底（empty 后回调直接 return）。
-  // 不再 300ms 轮询：诊断里上百次「L3 放弃」就是它造成的卡顿与刷新感。
-  window.setTimeout(() => captureFrame(false, true), 50);
-  window.setTimeout(() => captureFrame(false, true), 450);
-  window.setInterval(() => captureFrame(false), 1200);
+  if (!mirrorHooksDone) {
+    mirrorHooksDone = true;
+    // 关键：原版按需渲染，静止后可能一帧都不再请求 rAF，所以首图**不能**
+    // 依赖 rAF。这里用递增间隔的定时器直接抓，第一次顺带请原版重画一次。
+    [60, 300, 800, 1600].forEach((ms, i) => {
+      window.setTimeout(() => {
+        if (i === 0) window.dispatchEvent(new Event('resize'));
+        captureFrame(false, true);
+      }, ms);
+    });
+    window.setInterval(() => captureFrame(false), 1200);
+  }
 }
 
-/** 只计数 + 在回调刚画完时顺手抓帧（写字时镜像更跟手），不改原版任何行为。 */
+function registerMirrorCanvas(canvas: HTMLCanvasElement) {
+  mirrorCanvas = canvas;
+  if (!mirrorEnabled()) {
+    boot.mirror = 'off';
+    boot.mirrorMode = '关（直出）';
+    return;
+  }
+  boot.mirror = 'pending';
+  dlog(`注册镜像 · ${boot.mirrorMode} · canvas ${canvas.width}×${canvas.height}`);
+  ensureMirror();
+}
+
+/**
+ * 只计数 + 渲染异常兜底。**这里绝对不能做截图 / GPU 读回**——
+ * 旧版每个 rAF 都跑 captureFrame(true)，内含 64×64 gl.readPixels（同步等 GPU）
+ * 与全屏 toDataURL（同步 JPEG 编码），A9 上每帧阻塞上百毫秒，
+ * 手写采样被挤掉，就是「笔画有延迟」的主因。
+ */
 let rafRestarts = 0;
 function countFrames() {
   const orig = window.requestAnimationFrame.bind(window);
   window.requestAnimationFrame = (cb: FrameRequestCallback) => {
-    // 四张真机诊断一致：`TypeError: Type error` + 帧数停在 4 / 13 + 画布 0%。
-    // 原版 App.frame() 里 `render()` 抛异常时没有任何兜底，rAF 不再续，
-    // 渲染循环就此永久停摆 —— 这才是「一直黑、GPU 却正常」的机制。
-    // 这里包一层：记下完整堆栈，并有限次重启同一个回调，让书桌有机会画出来。
     const wrapped = (t: number) => {
       boot.frames++;
       try {
@@ -623,11 +759,61 @@ function countFrames() {
         return;
       }
       rafRestarts = 0;
-      // 必须标记 fromRAF：这次是在绘制刚结束、合成之前，唯一可靠能读到像素的时机。
+      // 只在首图之前抓：captureFrame 里 snapshots>0 会立即返回，
+      // 所以书写期间这里没有任何 GPU 读回 / 编码 / 解码。
       captureFrame(true);
     };
     return orig(wrapped);
   };
+}
+
+/**
+ * 书写时把镜像 <img> 藏起来，让 WebGL 画布**实时直出**；
+ * 抬笔 140ms 后再抓一张静止帧恢复镜像。auto 模式下手写全程零截图开销。
+ */
+function watchWriting() {
+  if (inputHooksDone) return;
+  inputHooksDone = true;
+  const onCanvas = (e: PointerEvent) => {
+    const el = e.target as HTMLElement | null;
+    return !!el && el.tagName === 'CANVAS' && el.classList.contains('stage');
+  };
+  const down = (e: PointerEvent) => {
+    if (!onCanvas(e) || boot.writing) return;
+    boot.writing = true;
+    window.clearTimeout(writeEndTimer);
+    window.clearTimeout(recoveryTimer);
+    if (mirrorEnabled()) boot.mirror = 'live';
+    dlog('书写开始 · 轻量高频镜像（不读 GPU / 不阻塞编码）');
+  };
+  const up = (e: PointerEvent) => {
+    if (!boot.writing || !onCanvas(e)) return;
+    boot.writing = false;
+    if (!mirrorEnabled()) boot.mirror = 'off';
+    window.clearTimeout(writeEndTimer);
+    writeEndTimer = window.setTimeout(() => {
+      // 连续尝试 3 帧：老 WebKit 的 rAF 外常读到空缓冲，一次抓不到就再来。
+      let n = 0;
+      const attempt = () => {
+        if (boot.writing || boot.mirrorChoice === 'off') return;
+        captureFrame(false, true);
+        if (++n < 3 && boot.mirror === 'live') {
+          recoveryTimer = window.setTimeout(attempt, 200);
+        }
+      };
+      attempt();
+    }, 140);
+    dlog('书写结束 · 恢复静止镜像');
+  };
+  window.addEventListener('pointerdown', down, true);
+  window.addEventListener('pointerup', up, true);
+  window.addEventListener('pointercancel', up, true);
+  // 指针移出窗口也算抬笔，避免一直停在「书写中」
+  window.addEventListener('blur', () => {
+    if (!boot.writing) return;
+    boot.writing = false;
+    window.setTimeout(() => captureFrame(false, true), 140);
+  });
 }
 
 /** WebGL 上下文丢失：原版只 preventDefault 等 restored，老设备上常常等不到。 */
@@ -679,9 +865,12 @@ export function installBoot() {
   boot.embedded = !/Safari/.test(ua) || /(?:CriOS|FxiOS|EdgiOS|QQBrowser|MicroMessenger)/.test(ua);
   if (mirrorEnabled()) {
     boot.mirror = 'pending';
-    boot.mirrorMode = boot.embedded ? '内嵌webview' : '老iOS Safari';
+    boot.mirrorMode = boot.mirrorChoice === 'on' ? '持续镜像'
+      : boot.embedded ? '自动·轻量高频镜像' : '自动·老iOS';
     // 老 WebKit 常把全屏 WebGL canvas 优化成不合成；尽早强制提升合成层。
     applyCompositingHack();
+  } else {
+    boot.mirrorMode = '关（直出）';
   }
   const wk = (ua.match(/AppleWebKit\/([\d.]+)/) || [])[1] || '?';
   const ver = (ua.match(/Version\/([\d.]+)/) || [])[1] || '?';
@@ -690,6 +879,7 @@ export function installBoot() {
   installIndexedDBFallback();
   installCompressionFallback();
   countFrames();
+  watchWriting();
   watchContextLoss();
 }
 

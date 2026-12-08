@@ -159,7 +159,16 @@ export function installAddons() {
     console.warn('[练字外挂] 没找到 App.showDesk，外挂未接线；原库升级后请检查入口。');
   }
 
-  overlay = mountOverlay(() => applyAll(), nextCharWithNewSheet);
+  overlay = mountOverlay(
+    () => applyAll(),
+    nextCharWithNewSheet,
+    (v) => {
+      const d = liveDesk();
+      // 直接调原版公开接口：同时更新 brushState、localStorage 与面板状态。
+      try { if (d && d.session && typeof d.session.setStabilizer === 'function') d.session.setStabilizer(v); }
+      catch { /* 上游改名就只影响这个滑杆 */ }
+    },
+  );
 
   // 调试用：控制台里可以直接改状态、换字换纸、看默认笔感。
   (window as any).hanmoAddons = {

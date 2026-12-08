@@ -21,6 +21,11 @@ export interface AddonState {
   open: boolean;
   /** 浮层左上角位置（px）；null = 用默认空白位置。 */
   pos: { x: number; y: number } | null;
+  /**
+   * DOM 镜像策略：auto（默认）= 书写时 WebGL 实时直出、静止时才出镜像帧；
+   * on = 持续镜像（给不合成 WebGL 图层的宿主）；off = 完全直出，最跟手。
+   */
+  mirror: 'auto' | 'on' | 'off';
 }
 
 const KEY = 'hanmo.addons.v2';
@@ -38,6 +43,7 @@ const defaults: AddonState = {
   autoNew: true,
   open: true,
   pos: null,
+  mirror: 'auto',
 };
 
 export const state: AddonState = (() => {

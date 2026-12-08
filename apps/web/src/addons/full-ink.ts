@@ -48,12 +48,14 @@ export function applyFullInk(desk: Desk) {
     (brush as any)[WRAPPED] = true;
   }
 
-  // 3. 兜底；书桌关掉时自动清掉。
+  // 3. 低频兜底；书桌关掉时自动清掉。
+  // 旧版 150ms 唤醒一次，在 A9 上是纯粹的主线程噪声；consume 已被接管、
+  // scrape/rinse/dip 已即时拉回，这里 1s 一次足够，书写时完全感觉不到。
   if (!(desk as any)[TIMER]) {
     const id = window.setInterval(() => {
       if (desk.disposed) { clearInterval(id); (desk as any)[TIMER] = 0; return; }
       if (state.fullInk) brush.load = state.inkLevel;
-    }, 150);
+    }, 1000);
     (desk as any)[TIMER] = id;
   }
 

@@ -11,6 +11,14 @@
 > 需要让新设备也能看到效果时，改 `main` 的外挂即可，不要把本分支的代码 cherry-pick 回去。
 > 两份预览也分开：`hanmo-addons.html`（main，新设备用）/ `hanmo-ipad5.html`（本分支，iPad5 与内嵌预览用）。
 
+## 2026-12-09 九次修复：书写延迟
+
+旧版每个 rAF 都做同步 GPU 读回 + 全屏 JPEG 编码，A9 上把手写采样挤慢；
+默认「最防抖」另有约 0.11s 跟随。现改为：rAF 只计数、截图走降采样 +
+`toBlob` 异步、书写时不做同步读回；浮层加「镜像」三态
+（**关＝WebGL 直出零延迟**）与「跟手」滑杆（直调原版 `setStabilizer`）。
+详见 `addons/README.md`「九次修复」。`main` 干净版不受影响。
+
 ## 2026-12-08 八次修复：黑屏真因确定，前七轮全错
 
 真机堆栈 `texImage2D[native code] → upload → get → text → build`：

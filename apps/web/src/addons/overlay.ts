@@ -7,6 +7,8 @@
  */
 import { state, saveState, DEFAULT_TOP } from './state';
 import { formatText, formatJSON, dlog, runGLProbe } from './diagnostics';
+import { setMirror } from './boot';
+import { steadyState } from './defaults';
 
 const CSS = `
 #hanmo-addons{position:fixed;left:12px;top:76px;z-index:40;width:min(420px,92vw);
@@ -67,7 +69,11 @@ export interface Overlay {
   refresh(): void;
 }
 
-export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay {
+export function mountOverlay(
+  onChange: () => void,
+  onNext?: () => void,
+  onStabilizer?: (v: number) => void,
+): Overlay {
   const style = document.createElement('style');
   style.textContent = CSS;
   document.head.appendChild(style);
@@ -79,6 +85,7 @@ export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay
       <b>练字外挂</b>
       <button class="ha-icon" id="ha-reset" title="放回默认空白位置">↺ 归位</button>
       <button class="ha-icon" id="ha-reload" title="重新加载页面">⟳ 重载</button>
+      <button class="ha-icon" id="ha-mirror" title="自动＝轻量高频镜像；关＝WebGL 直出（零延迟，若不黑屏就用它）；开＝持续镜像">镜像·自动</button>
       <button class="ha-icon" id="ha-diag" title="展开设备诊断，可截图 / 复制给我">⚙ 诊断</button>
       <span id="ha-toggle">收起 ▾</span>
     </div>
@@ -105,6 +112,11 @@ export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay
             <option value="1">单字</option><option value="2">四字</option><option value="3">九字</option>
           </select>
           <label><input type="checkbox" id="ha-auto"> 换纸换字</label>
+        </div>
+        <div class="ha-item">
+          <label title="原版笔迹低通：1=最防抖（约 0.11s 跟随，笔会略慢），0=完全跟手">跟手</label>
+          <input type="range" id="ha-stab" min="0" max="1" step="0.05">
+          <span class="ha-val" id="ha-stab-v"></span>
         </div>
       </div>
       <div class="ha-status" id="ha-kernel"></div>
@@ -208,6 +220,12 @@ export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay
     $<HTMLElement>('ha-op-v').textContent = Math.round(state.opacity * 100) + '%';
     $<HTMLSelectElement>('ha-density').value = String(state.density);
     $<HTMLInputElement>('ha-auto').checked = state.autoNew;
+    $<HTMLButtonElement>('ha-mirror').textContent =
+      state.mirror === 'auto' ? '镜像·自动' : state.mirror === 'on' ? '镜像·开' : '镜像·关';
+    const st = steadyState().stabilizer;
+    $<HTMLInputElement>('ha-stab').value = String(st);
+    $<HTMLElement>('ha-stab-v').textContent = st >= 0.95 ? '防抖'
+      : st <= 0.05 ? '跟手' : Math.round((1 - st) * 100) + '%';
     box.classList.toggle('ha-closed', !state.open);
     toggle.textContent = state.open ? '收起 ▾' : '展开 ▴';
     place();
@@ -303,7 +321,7 @@ export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay
           mirror: string; mirrorMode: string; snapshots: number; pixels: string;
           lit2d: string; litGPU: string; reloads: number; firstShotMs: number;
           jsError: string; jsWhere: string; mirrorError: string;
-          loadFailed: string; loadRecovered: boolean }
+          loadFailed: string; loadRecovered: boolean; mirrorChoice: string }
       | undefined;
     if (!b) return;
     const store = b.storage === 'memory' ? '内存存储' : b.storage === 'native' ? '原生存储' : '存储初始化中';
@@ -337,6 +355,12 @@ export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay
     } else if ((b as any).loadRecovered && mirroring && b.mirror === 'empty') {
       text = `存档已跳过 · 空纸已铺出 · ${detail} · 点⚙诊断`;
       bad = false;
+    } else if (b.mirror === 'live') {
+      text = `书写中 · 轻量镜像 ~80ms · 点「镜像·关」可零延迟直出 · ${detail}`;
+      bad = false;
+    } else if (b.mirrorChoice === 'off') {
+      text = `WebGL 直出 ✓ 零截图（最跟手）· ${store} · ${detail}`;
+      bad = false;
     } else if (mirroring && b.mirror === 'empty') {
       text = `画布无像素 · ${samp} · ${b.mirrorMode} · 点⚙诊断截图给我 · ${secs}s`;
       bad = true;
@@ -367,6 +391,24 @@ export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay
       place();
     }
   };
+  // 恢复上次的镜像策略（默认 auto：书写时 WebGL 实时直出，最跟手）。
+  setMirror(state.mirror);
+  $<HTMLButtonElement>('ha-mirror').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const order: ('auto' | 'on' | 'off')[] = ['auto', 'off', 'on'];
+    state.mirror = order[(order.indexOf(state.mirror) + 1) % order.length];
+    saveState();
+    refresh();
+    setMirror(state.mirror);
+    updateStatus();
+  });
+  $<HTMLInputElement>('ha-stab').addEventListener('input', (e) => {
+    const v = +(e.target as HTMLInputElement).value;
+    if (onStabilizer) onStabilizer(v);
+    $<HTMLElement>('ha-stab-v').textContent = v >= 0.95 ? '防抖'
+      : v <= 0.05 ? '跟手' : Math.round((1 - v) * 100) + '%';
+  });
+
   updateStatus();
   window.setInterval(updateStatus, 1000);
 
