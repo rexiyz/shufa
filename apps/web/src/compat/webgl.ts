@@ -21,8 +21,16 @@ export function installWebGLFallback() {
   proto.__shufaWebGLPatched = true;
 
   const originalGetContext = proto.getContext;
+  // 内嵌 webview 需要 DOM 镜像（见 addons/boot.ts）；保留 drawing buffer，
+  // 这样 rAF 回调内的 toDataURL / drawImage 一定能拿到刚画好的一帧。
+  // 真 Safari / 桌面浏览器不启用，原版行为完全不变。
+  const keepBuffer = !!(globalThis as any).__hanmoBoot?.embedded;
+
   proto.getContext = function (type: string, attrs?: unknown) {
-    const ctx = originalGetContext.call(this, type, attrs);
+    const options = type === 'webgl2' && keepBuffer
+      ? { ...(attrs as object), preserveDrawingBuffer: true }
+      : attrs;
+    const ctx = originalGetContext.call(this, type, options);
     if (type !== 'webgl2' || !ctx) return ctx;
     const gl = ctx as any;
     if (gl.__shufaExtPatched) return ctx;
