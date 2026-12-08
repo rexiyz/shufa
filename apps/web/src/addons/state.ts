@@ -25,6 +25,8 @@ export interface AddonState {
 
 const KEY = 'hanmo.addons.v2';
 const OLD_KEY = 'hanmo.addons.v1';
+/** 布局版本：默认位置从「居中压住纸」改为「靠左半透明」，老位置迁移一次。 */
+const LAYOUT_KEY = 'hanmo.addons.layout.v3';
 
 const defaults: AddonState = {
   fullInk: true,
@@ -45,7 +47,14 @@ export const state: AddonState = (() => {
     const migrating = !raw && !!localStorage.getItem(OLD_KEY);
     if (!raw) raw = localStorage.getItem(OLD_KEY);
     const saved = raw ? JSON.parse(raw) : {};
-    return { ...defaults, ...saved, open: migrating ? true : (saved.open ?? true) };
+    const next: AddonState = { ...defaults, ...saved, open: migrating ? true : (saved.open ?? true) };
+    // 只迁移一次：旧默认（或旧拖动位置）会压住纸中央的字，回到新的左上角默认位；
+    // 之后用户再拖到哪儿，仍然照常记住。
+    if (!localStorage.getItem(LAYOUT_KEY)) {
+      next.pos = null;
+      localStorage.setItem(LAYOUT_KEY, '1');
+    }
+    return next;
   } catch {
     return { ...defaults };
   }
@@ -56,9 +65,9 @@ export function saveState() {
 }
 
 /**
- * 浮层默认停靠在「顶部工具栏之下、纸张之上」的那条空白带：
- * 水平居中由 overlay 按当前浮层宽度算，这里只给高度。
- * 这条带里没有任何原版控件，砚台 / 毛笔 / 水盂 / 纸也都不被盖住。
+ * 浮层默认靠左停靠在「顶部工具栏之下、纸张之上」：
+ * iPad 竖屏下纸几乎占满宽度，水平居中会把中央的临摹大字整块盖住；
+ * 靠左 + 半透明背景后只压左上角一小块米字格，砚台 / 毛笔 / 水盂都不碰。
  */
 export const DEFAULT_TOP = 76;
-export const DEFAULT_POS = { x: 20, y: DEFAULT_TOP };
+export const DEFAULT_POS = { x: 12, y: DEFAULT_TOP };

@@ -8,9 +8,10 @@
 import { state, saveState, DEFAULT_TOP } from './state';
 
 const CSS = `
-#hanmo-addons{position:fixed;left:20px;top:76px;z-index:40;width:min(420px,92vw);
+#hanmo-addons{position:fixed;left:12px;top:76px;z-index:40;width:min(420px,92vw);
   font:12px/1.5 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:#ece7dc;
-  background:rgba(24,22,19,.88);border:1px solid #4a4338;border-radius:12px;
+  /* 半透明：默认展开时纸上的临摹字仍能透出来，不再「挡住原版设计」 */
+  background:rgba(24,22,19,.58);border:1px solid #4a4338;border-radius:12px;
   box-shadow:0 6px 24px rgba(0,0,0,.38);backdrop-filter:blur(12px);overflow:hidden;
   touch-action:none;user-select:none;-webkit-user-select:none}
 #hanmo-addons *{box-sizing:border-box}
@@ -100,7 +101,9 @@ export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay
     const w = box.offsetWidth, h = box.offsetHeight;
     // 居中按设计宽度算，不依赖首帧是否已应用 CSS（样式未重排时 offsetWidth 会偏小）。
     const designW = Math.min(420, innerWidth * 0.92);
-    const want = state.pos ?? { x: Math.max(4, (innerWidth - designW) / 2), y: DEFAULT_TOP };
+    // 靠左停靠：临摹字在纸中央，浮层只压左上角一小块米字格。
+    // 居中会把大字整块盖住（真机 768×948 截图里就是这样）。
+    const want = state.pos ?? { x: Math.max(4, Math.min(12, innerWidth - designW)), y: DEFAULT_TOP };
     const maxX = Math.max(4, innerWidth - w - 4);
     const maxY = Math.max(4, innerHeight - h - 4);
     const x = Math.min(maxX, Math.max(4, want.x));
