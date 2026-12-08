@@ -76,6 +76,14 @@ git rebase main                   # 同样最多是 main.ts 两行 import，保�
 真机上建议再开一次「大雪」样例：它带逐帧雪特效，A9 上仍会吃力，
 属于可预期的性能边界，不是兼容 bug。
 
+## 2026-12-08 六次修复：真 Safari 也黑 → 双环境镜像
+
+真机 Safari 截图（`帧4 · 1536×1828` 纯黑）证明上一版只在 `embedded` 开镜像是错的。
+现在 `mirrorEnabled = embedded || oldIOS`；本文件 `webgl.ts` 相应在老 iOS Safari
+也设 `preserveDrawingBuffer:true`（供 DOM 镜像与 `readPixels` 软件截图读取），
+老 iOS 的 `loseContext` 空操作保持。其余兼容逻辑不变。
+三级兜底与诊断面板见 `addons/README.md`「六次修复」。
+
 ## 2026-12-08 五次修复：镜像卡住与反复刷新
 
 `boot.ts` 的镜像注册提前到 60ms、加独立轮询兜底（原版按需渲染停在几帧也能出图）、
