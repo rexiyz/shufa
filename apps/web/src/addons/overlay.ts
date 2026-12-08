@@ -202,25 +202,34 @@ export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay
     const b = (window as any).__hanmoBoot as
       | { phase: string; error: string; storage: string; webgl2: boolean | null;
           frames: number; buffer: string; contextLost: boolean; embedded: boolean;
-          mirror: string; snapshots: number; pixels: string }
+          mirror: string; snapshots: number; pixels: string;
+          reloads: number; firstShotMs: number }
       | undefined;
     if (!b) return;
     const store = b.storage === 'memory' ? '内存存储' : b.storage === 'native' ? '原生存储' : '存储初始化中';
-    const detail = `帧${b.frames} · ${b.buffer}${b.webgl2 === false ? ' · 无WebGL2' : ''}${b.contextLost ? ' · 上下文丢失' : ''}`;
+    const detail = `帧${b.frames} · ${b.buffer}${b.webgl2 === false ? ' · 无WebGL2' : ''}`;
+    const secs = ((performance.now() - started) / 1000).toFixed(1);
     let text: string;
     let bad = false;
-    if (b.contextLost) {
-      text = `画布已黑：WebGL 上下文丢失，正在自动重载… · ${detail}`;
+    if (b.contextLost && b.reloads >= 1) {
+      text = `已停止自动重载（防反复刷新）· ${b.error} · ${detail}`;
+      bad = true;
+    } else if (b.contextLost) {
+      text = `画布已黑：WebGL 上下文丢失，重载一次… · ${detail}`;
       bad = true;
     } else if (b.phase === 'failed') {
       text = `原版未启动：${b.error || '未知错误'} · ${detail}`;
       bad = true;
     } else if (b.embedded && b.mirror === 'empty') {
-      text = `此预览不输出 WebGL 像素（抽样${b.pixels}）· 请点右上角用 Safari 打开`;
+      text = `此预览不输出 WebGL 像素（抽样${b.pixels}）· 请用 Safari 打开 · ${secs}s`;
       bad = true;
     } else if (b.embedded && b.mirror === 'ok' && b.snapshots > 0) {
       // 帧数停在个位数是原版按需渲染的正常行为，不是卡住。
-      text = `镜像出图 ✓ · ${store} · ${detail} · 像素${b.pixels} · 快照${b.snapshots}`;
+      text = `镜像出图 ✓ · ${store} · ${detail} · 像素${b.pixels} · 快照${b.snapshots} · 首图${b.firstShotMs}ms`;
+    } else if (b.embedded && b.mirror === 'pending') {
+      // 不再只写「镜像启动中」：把抽样结果和已等待时间说出来，一眼能分辨卡在哪。
+      text = `镜像等待首帧… · ${store} · ${detail} · 抽样${b.pixels} · ${secs}s`;
+      if (performance.now() - started > 4000) bad = true;
     } else if (b.phase === 'ok' && b.frames < 3) {
       text = `已启动但主循环没跑（帧${b.frames}）· ${detail}`;
       bad = true;
@@ -230,7 +239,7 @@ export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay
     } else if (b.phase === 'ok') {
       text = `原版已启动 · ${store} · ${detail}${b.embedded ? ' · 镜像启动中' : ''}`;
     } else if (performance.now() - started > 6000) {
-      text = `原版仍在加载… · ${store} · ${detail}`;
+      text = `原版仍在加载… · ${store} · ${detail} · ${secs}s`;
       bad = true;
     } else {
       text = `原版启动中 · ${store} · ${detail}`;
