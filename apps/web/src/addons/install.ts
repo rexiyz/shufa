@@ -16,6 +16,7 @@ import { randomCommonChar } from './common-chars';
 import { mountOverlay } from './overlay';
 import { state, saveState } from './state';
 import { installDefaults, steadyState } from './defaults';
+import { bootReady } from './boot';
 
 type Desk = any;
 
@@ -45,6 +46,7 @@ function afterLoaded(desk: Desk, tries = 0) {
 }
 
 function onDesk(desk: Desk) {
+  bootReady(); // 原版画布已经起来了，浮层状态转绿
   currentDesk = desk;
   if (state.autoNew && state.copybook) {
     state.char = randomCommonChar(state.char);

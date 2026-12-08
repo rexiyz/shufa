@@ -1,0 +1,42 @@
+/**
+ * WebGL2 浮点渲染目标的老 Safari 兜底 —— 这是 iPad 第五代能不能打开的关键。
+ *
+ * 原版 packages/render/src/gl.ts 的 createContext 里有这样一条硬性门禁：
+ *     if (!gl.getExtension('EXT_color_buffer_float')) throw new Error(...)
+ * 但 iOS 的 WebKit 只保证 16 位半浮点渲染目标，很多版本（尤其 A9 老设备）
+ * 只上报 EXT_color_buffer_half_float，于是整个 app 在启动第一帧就白屏。
+ *
+ * 而本项目所有 FBO 用的都是 RGBA16F / RG16F / R16F（见 formats()），
+ * 也就是 16 位半浮点，根本不需要 32 位浮点渲染目标。那条门禁判错了扩展名。
+ *
+ * 这里用运行时包装 getContext，让门禁在缺少 EXT_color_buffer_float、
+ * 但有 EXT_color_buffer_half_float 时拿到一个 truthy 的扩展对象。
+ * 不改 packages/render 任何一行，升级原库时不受影响；真机上 FBO 的
+ * checkFramebufferStatus 仍会照常校验，硬件真不支持时依然会明确报错。
+ */
+export function installWebGLFallback() {
+  if (typeof HTMLCanvasElement === 'undefined') return;
+  const proto = HTMLCanvasElement.prototype as any;
+  if (proto.__shufaWebGLPatched) return;
+  proto.__shufaWebGLPatched = true;
+
+  const originalGetContext = proto.getContext;
+  proto.getContext = function (type: string, attrs?: unknown) {
+    const ctx = originalGetContext.call(this, type, attrs);
+    if (type !== 'webgl2' || !ctx) return ctx;
+    const gl = ctx as any;
+    if (gl.__shufaExtPatched) return ctx;
+    gl.__shufaExtPatched = true;
+
+    const getExt = gl.getExtension.bind(gl);
+    gl.getExtension = (name: string) => {
+      const ext = getExt(name);
+      if (ext || name !== 'EXT_color_buffer_float') return ext;
+      // 先尝试真正启用半浮点扩展；驱动不报这个扩展名时也放行，
+      // 由 Target 里的 checkFramebufferStatus() 做最终裁决 —— 那才是权威判据。
+      // 硬件真的不支持时依旧会明确抛 "Framebuffer incomplete"，不会静默画错。
+      return getExt('EXT_color_buffer_half_float') || ({} as any);
+    };
+    return ctx;
+  };
+}

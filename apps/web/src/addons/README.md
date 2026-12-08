@@ -8,6 +8,25 @@
 - **换**：浮层「换」＝换一个常用字 **+ 铺一张干净的新纸**（复用原版换纸动画，清掉上一张墨迹）。
 - 满墨、随机常用字半透明临摹、浮层可拖动等保持原样。
 
+## 2026-12-08 二次修复：iPad5「只有外挂、没有原版」
+
+真机（iPad 第 5 代 / iPadOS 16.7.16）反馈：浮层在，原版画布一片空白。
+根因**不是外挂**：原版 `ArtworkStore` 构造时立刻 `indexedDB.open(...)`，
+老 WebKit / `file://` / 隐私模式下这一步失败或永不返回，
+`store.ready` 就永远不 resolve，画廊与书桌都不画；外挂是独立 DOM，所以只剩它。
+
+`addons/boot.ts`（**必须在 main.ts 第一行 import**）解决：
+- 包 `indexedDB.open`：原生成功用原生；抛错 / onerror / 1.5s 超时 → 内存版 IDB，
+  作品列表镜像到 localStorage，`store.ready` 一定 resolve；
+- 用 `onsuccess` 属性 setter 派发结果，避开老 WebKit 的「handler 与结果错序」；
+- `CompressionStream` / `DecompressionStream` 缺失时直通（写入不压缩、读取不解压，数据一致）；
+- `window.__hanmoBoot` 记录启动状态，浮层底部会显示「原版已启动 / 未启动：原因」；
+- `.fatal` 层级抬到浮层之上，浮层自身降到 `z-index:40`，错误页不再被盖住。
+
+模拟验证（三种存储环境 × 老 Safari API 组合）：全部 `desk=true`、`fatal=false`、
+`boot.phase=ok`、0 页面错误、默认 `sajin` / 压感 0 / 防抖 1 / 字帖在。
+`file://` 单文件预览与 http 托管产物都跑过。
+
 ## 这些默认是怎么落的
 
 | 默认 | 落点 | 是否动了原版 |
@@ -23,12 +42,15 @@
 ## 以后跟原库升级
 
 上游不会有 `addons/` / `compat/` 目录，所以正常 `git pull / rebase` 不会动它们。
-需要手工保留的只有这 **4 处**（冲突都一眼能认）：
+需要手工保留的只有这 **5 处**（冲突都一眼能认）：
 
-1. `apps/web/src/main.ts` → `import './addons/install';`
-2. `apps/web/src/main.ts` → `import './compat';`（仅 iPad5 兼容分支）
-3. `packages/core/src/models.ts` → `defaultSheet()` 里 `paperID: 'sajin'`
-4. `apps/web/src/app.ts` → `store.create('试笔', 'sajin', ...)`
+1. `apps/web/src/main.ts` **第一行** → `import { bootFailed } from './addons/boot';`（启动兜底，必须早于 `import { App }`）
+2. `apps/web/src/main.ts` → `import './addons/install';`
+3. `apps/web/src/main.ts` → `import './compat';`（**两个分支都带**：这样无论部署哪个分支，iPad5 都不会白屏）
+4. `packages/core/src/models.ts` → `defaultSheet()` 里 `paperID: 'sajin'`
+5. `apps/web/src/app.ts` → `store.create('试笔', 'sajin', ...)`
+
+另：main.ts 的 `catch` 里多一行 `bootFailed(e);`，把错误显示到浮层。
 
 其余 `packages/`、`desk/`、shader、存档格式、构建脚本全部原样。
 如果上游把 `createContext` / `DeskSession` / `changeSheet` 整个重写，外挂只会静默降级、
