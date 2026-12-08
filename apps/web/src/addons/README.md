@@ -8,6 +8,38 @@
 - **换**：浮层「换」＝换一个常用字 **+ 铺一张干净的新纸**（复用原版换纸动画，清掉上一张墨迹）。
 - 满墨、随机常用字半透明临摹、浮层可拖动等保持原样。
 
+## 2026-12-08 七次修复：上一轮判断错了，真机没有 load reject
+
+23:33–23:35 四张新诊断（Mac Safari 16.6.2 ×2、iPad 16.7.16 内嵌 WKWebView ×2）
+推翻了上一轮的结论：
+
+- 事件里**没有「load 失败」**，只有 `书桌打开 · 已加载=false`（那是 onDesk 打日志时
+  load 还没完成的正常状态）→ `desk.load()` 既没 reject 也没 resolve。
+- `启动 ok 帧4 / 帧13`、`错误:TypeError: Type error`、离屏 GPU 自检仍正常、
+  `mirror=off` 的 Mac Safari 一样 0% → 异常来自**渲染帧**，不是宿主合成层。
+- 旧版 `window.onerror` 只存 `e.message`，把 `stack` / `filename:lineno` 全丢了；
+  L3 又用「GPU 缓冲无像素」把 `boot.error` 覆盖掉 —— 所以连着几轮只能看到
+  一句 `Type error`，没法定位。
+
+**这轮三个改动（都在 `ipad5-compat`，`main` 不动）：**
+
+1. `boot.ts` 全局异常监听保留 **完整堆栈 + 文件行列号**，写进
+   `boot.jsError` / `boot.jsWhere`；L3 改写到独立的 `boot.mirrorError`，
+   绝不覆盖真实异常。诊断面板新增「JS异常 / 渲染判定 / load」三行，事件流扩到 14 条。
+   浮层状态行只要 `jsError` 存在就显示来源（Mac Safari 的 `mirror=off` 也能看到）。
+2. `countFrames()` 给 rAF 回调包 try/catch：原版 `App.frame()` 的 `render()` 抛异常时
+   没有兜底，rAF 不再续 → **渲染循环永久停摆**（帧 4 / 13 停住的机制）。
+   现在记录堆栈并有限次（3 次）重启同一个回调，画面有机会自己恢复。
+3. `install.ts` 的 load 包装从「只 catch reject」改为 **reject + 5 秒不返回双兜底**，
+   两种情况都降级铺空纸，并接入统一的 `recordJsError`。
+
+**验证**（真机 UA 模拟）：
+- 全局抛 `TypeError`：诊断面板拿到 `at <anonymous>:4:11` 级堆栈，状态行显示
+  `JS异常 window.error · ... · 点⚙诊断看堆栈`，`boot.error` 不再被 L3 覆盖
+- 让 `desk.load()` 永不 resolve：`5s 未返回` → `loadRecovered=true`、`loaded=true`、像素 100%
+- 直接给 rAF 传抛错回调：`jsWhere=rAF/render`、重启 3 次、堆栈入档
+- 正常环境回归：`DOM镜像出图 ✓`、2D100%/GPU100%、0 报错
+
 ## 2026-12-08 六次修复：真凶是 `desk.load()` 被一个 `TypeError` 打断
 
 三份设备诊断（iPad 16.7.16 元宝内嵌 WKWebView ×2、Mac 真 Safari 16.6.2 ×1）一致：

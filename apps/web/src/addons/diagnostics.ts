@@ -193,9 +193,12 @@ export function formatText(d: Diag = collect()): string {
     L('GPU自检', d.glProbe),
     L('镜像', `${num(b.mirror)} 快照${num(b.snapshots)} 首图${num(b.firstShotMs)}ms 重载${num(b.reloads)}`),
     L('启动', `${num(b.phase)} 帧${num(b.frames)} 存储${num(b.storage)}${b.error ? ' 错误:' + b.error : ''}`),
+    L('JS异常', num(b.jsError) === '—' || !b.jsError ? '未捕获到' : String(b.jsError)),
+    L('渲染判定', num(b.mirrorError) ),
+    L('load', `失败=${num(b.loadFailed)} 降级=${num(b.loadRecovered)}`),
     L('宿主特征', d.hostHints),
     '— 最近事件 —',
-    ...d.events.slice(-8).map((e) => `${String(e.t).padStart(6)}ms ${e.msg}`),
+    ...d.events.slice(-14).map((e) => `${String(e.t).padStart(6)}ms ${e.msg}`),
   ].join('\n');
 }
 

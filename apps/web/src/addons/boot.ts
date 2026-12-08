@@ -46,6 +46,12 @@ export interface BootState {
   oldIOS: boolean;
   /** 镜像启用原因，诊断里直接看得到。 */
   mirrorMode: string;
+  /** 全局 JS 异常的完整堆栈（含文件/行号），不再只留一句「Type error」。 */
+  jsError: string;
+  /** 异常来自哪里：window.error / unhandledrejection / rAF / desk.load。 */
+  jsWhere: string;
+  /** L3 渲染诊断单独存，绝不覆盖真正的 JS 异常。 */
+  mirrorError: string;
 }
 
 const RELOAD_KEY = 'hanmo.boot.reloadCount';
@@ -72,6 +78,9 @@ const boot: BootState = {
   firstShotMs: -1,
   oldIOS: false,
   mirrorMode: 'off',
+  jsError: '',
+  jsWhere: '',
+  mirrorError: '',
 };
 
 const startedAt = performance.now();
@@ -91,13 +100,40 @@ css.textContent =
   '#hanmo-addons .ha-status.ha-bad{color:#ff9b8a}';
 document.head.appendChild(css);
 
+/** 把异常记成「一句话 + 完整堆栈」，并写进事件流；诊断面板能直接截图给回。 */
+export function recordJsError(e: unknown, where: string) {
+  const err = e as any;
+  const msg = String((err && (err.message || err)) || e || 'unknown');
+  const stack = String((err && err.stack) || '').replace(/\s+/g, ' ').slice(0, 420);
+  const full = `${where}: ${msg}${stack ? ' | ' + stack : ''}`;
+  if (!boot.jsError) { boot.jsError = full; boot.jsWhere = where; }
+  if (!boot.error || /^GPU|^WebGL 上下文/.test(boot.error)) boot.error = msg;
+  dlog(`JS异常 ${full}`);
+}
+
 window.addEventListener('error', (e) => {
-  if (!boot.error) boot.error = String(e.message || e.type);
+  const err = (e as ErrorEvent).error as any;
+  const msg = String((e as ErrorEvent).message || e.type);
+  const stack = String((err && err.stack) || '').replace(/\s+/g, ' ').slice(0, 420);
+  const loc = `${(e as ErrorEvent).filename || ''}:${(e as ErrorEvent).lineno || 0}:${(e as ErrorEvent).colno || 0}`;
+  if (!boot.jsError) {
+    boot.jsError = `window.error: ${msg} | ${stack || '(无stack)'} | ${loc}`;
+    boot.jsWhere = 'window.error';
+    dlog(`JS异常 ${boot.jsError}`);
+  }
+  if (!boot.error) boot.error = msg;
   if (boot.phase === 'loading') boot.phase = 'failed';
 });
 window.addEventListener('unhandledrejection', (e) => {
   const r: any = e.reason;
-  if (!boot.error) boot.error = String((r && (r.message || r)) || 'unhandled rejection');
+  const msg = String((r && (r.message || r)) || 'unhandled rejection');
+  const stack = String((r && r.stack) || '').replace(/\s+/g, ' ').slice(0, 420);
+  if (!boot.jsError) {
+    boot.jsError = `unhandledrejection: ${msg} | ${stack || '(无stack)'}`;
+    boot.jsWhere = 'unhandledrejection';
+    dlog(`JS异常 ${boot.jsError}`);
+  }
+  if (!boot.error) boot.error = msg;
   if (boot.phase === 'loading') boot.phase = 'failed';
 });
 
@@ -507,12 +543,10 @@ function captureFrame(fromRAF: boolean, force = false) {
         boot.mirror = 'pending';
       } else {
         boot.mirror = 'empty';
-        // 真实 load 异常比「宿主没像素」更有价值：三份诊断都指向
-        // TypeError + desk.loaded=false，别把它覆盖掉。
-        if (!(boot as any).loadFailed) {
-          boot.error = g.lit > 0 ? 'GPU有像素但canvas读不回' : 'GPU 缓冲无像素（宿主未执行绘制）';
-        }
-        dlog('L3 停止重试（不再 dispatch resize）· ' + boot.error);
+        // 真实 JS 异常比「宿主没像素」有价值得多：前几轮就是被这句覆盖，
+        // 才在 TypeError 上瞎猜了好几轮。现在只写独立字段。
+        boot.mirrorError = g.lit > 0 ? 'GPU有像素但canvas读不回' : 'GPU 缓冲无像素（宿主未执行绘制）';
+        dlog('L3 停止重试（不再 dispatch resize）· ' + boot.mirrorError);
       }
       return;
     }
@@ -567,14 +601,33 @@ function registerMirrorCanvas(canvas: HTMLCanvasElement) {
 }
 
 /** 只计数 + 在回调刚画完时顺手抓帧（写字时镜像更跟手），不改原版任何行为。 */
+let rafRestarts = 0;
 function countFrames() {
   const orig = window.requestAnimationFrame.bind(window);
-  window.requestAnimationFrame = (cb: FrameRequestCallback) => orig((t) => {
-    boot.frames++;
-    cb(t);
-    // 必须标记 fromRAF：这次是在绘制刚结束、合成之前，唯一可靠能读到像素的时机。
-    captureFrame(true);
-  });
+  window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+    // 四张真机诊断一致：`TypeError: Type error` + 帧数停在 4 / 13 + 画布 0%。
+    // 原版 App.frame() 里 `render()` 抛异常时没有任何兜底，rAF 不再续，
+    // 渲染循环就此永久停摆 —— 这才是「一直黑、GPU 却正常」的机制。
+    // 这里包一层：记下完整堆栈，并有限次重启同一个回调，让书桌有机会画出来。
+    const wrapped = (t: number) => {
+      boot.frames++;
+      try {
+        cb(t);
+      } catch (e) {
+        recordJsError(e, 'rAF/render');
+        if (rafRestarts < 3) {
+          rafRestarts++;
+          dlog(`渲染异常，重启第 ${rafRestarts} 帧`);
+          window.setTimeout(() => orig(wrapped), 80);
+        }
+        return;
+      }
+      rafRestarts = 0;
+      // 必须标记 fromRAF：这次是在绘制刚结束、合成之前，唯一可靠能读到像素的时机。
+      captureFrame(true);
+    };
+    return orig(wrapped);
+  };
 }
 
 /** WebGL 上下文丢失：原版只 preventDefault 等 restored，老设备上常常等不到。 */
@@ -604,7 +657,7 @@ function watchContextLoss() {
         location.reload();
       } else {
         boot.contextLost = false;
-        boot.error = '';
+        if (!boot.jsError) boot.error = '';
         boot.phase = 'ok';
       }
     }, 1800);

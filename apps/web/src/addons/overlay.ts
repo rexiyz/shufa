@@ -301,7 +301,9 @@ export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay
       | { phase: string; error: string; storage: string; webgl2: boolean | null;
           frames: number; buffer: string; contextLost: boolean; embedded: boolean;
           mirror: string; mirrorMode: string; snapshots: number; pixels: string;
-          lit2d: string; litGPU: string; reloads: number; firstShotMs: number }
+          lit2d: string; litGPU: string; reloads: number; firstShotMs: number;
+          jsError: string; jsWhere: string; mirrorError: string;
+          loadFailed: string; loadRecovered: boolean }
       | undefined;
     if (!b) return;
     const store = b.storage === 'memory' ? '内存存储' : b.storage === 'native' ? '原生存储' : '存储初始化中';
@@ -321,6 +323,12 @@ export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay
     } else if (b.phase === 'failed') {
       text = `原版未启动：${b.error || '未知错误'} · ${detail}`;
       bad = true;
+    } else if (b.jsError) {
+      // 不依赖镜像状态：Mac 真 Safari 是 mirror=off、帧4，旧版在这里只写
+      // 「原版已启动」，把 TypeError 藏得干干净净。现在一律写明来源 + 指向堆栈。
+      const tail = (b as any).loadRecovered ? '已降级铺纸' : '已重启渲染';
+      text = `JS异常 ${b.jsWhere} · ${b.error || 'Type error'} · ${tail} · 点⚙诊断看堆栈 · ${detail}`;
+      bad = !(b as any).loadRecovered;
     } else if ((b as any).loadFailed && !(b as any).loadRecovered) {
       // 三份诊断一致：`TypeError: Type error` 打断 desk.load()。
       // 别再用「画布无像素」把真凶盖掉，直接写出来。

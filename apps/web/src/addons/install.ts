@@ -17,7 +17,7 @@ import { randomCommonChar } from './common-chars';
 import { mountOverlay } from './overlay';
 import { state, saveState } from './state';
 import { installDefaults, steadyState } from './defaults';
-import { bootReady } from './boot';
+import { bootReady, recordJsError } from './boot';
 import { dlog } from './diagnostics';
 
 type Desk = any;
@@ -48,15 +48,11 @@ function afterLoaded(desk: Desk, tries = 0) {
 }
 
 /**
- * iPadOS 16 / Safari 16 上真正导致黑屏的地方（三份设备诊断一致）：
- *   `desk.load()` 里 `Promise.all([loadInk, loadFine, loadRecording, loadCopybook])`
- *   只要其中一个抛 `TypeError: Type error`，整个 load 就 reject，
- *   `paper.layOut()` 不执行、`loaded` 永远是 false，渲染循环画的是空帧。
- *   —— 与 WebGL / GPU / 宿主合成层都无关（离屏自检三台都是红色 255,0,0,255）。
- *
- * 这里在运行时包一层：**不复制、不修改原版 load 的任何一行**。
- * 成功时原样透传；失败时把真实堆栈写进诊断，然后降级铺一张空纸，
- * 让纸、格线、砚台、毛笔、桌面立刻画出来。外挂的字帖随后照常贴上。
+ * 上一版只处理了 `load()` **reject**，但四张真机诊断里根本没有
+ * 「load 失败」事件 —— 说明它既不 reject 也不 resolve（某个 await 卡住），
+ * 或者 `TypeError: Type error` 根本来自 rAF 的 render（见 boot.ts 的包装）。
+ * 所以这里同时兜住两种：reject 与 5 秒不返回，都降级铺一张空纸。
+ * 原版一行不改，只做运行时包装。
  */
 function hardenDeskLoad() {
   const proto = DeskScreen.prototype as any;
@@ -64,33 +60,45 @@ function hardenDeskLoad() {
   proto.__shufaLoadHarden = true;
   const orig = proto.load;
 
-  proto.load = async function (this: any, ...args: any[]) {
+  const recover = (desk: any, reason: string) => {
+    if (desk.disposed || desk.__shufaRecovered) return;
+    desk.__shufaRecovered = true;
+    const b = (window as any).__hanmoBoot;
+    if (b) b.loadFailed = reason;
+    dlog(`load 兜底触发 · ${reason}`);
     try {
-      return await orig.apply(this, args);
-    } catch (e) {
-      const err = e as Error;
-      const msg = String((err && err.message) || e);
-      const stack = String((err && err.stack) || '').replace(/\s+/g, ' ').slice(0, 320);
-      dlog(`load 失败 ${msg} | ${stack}`);
-      const b = (window as any).__hanmoBoot;
-      if (b) { b.error = `${msg} | ${stack}`; b.loadFailed = msg; }
-      console.error('[shufa] desk.load failed:', e);
-
-      if (this.disposed) return;
-      // 降级：丢掉读不出来的存档数据，铺一张干净空纸。
-      // 参数是原版 paper.layOut 的签名，不依赖任何内部私有字段。
-      try {
-        const art = this.artwork;
-        this.paper.layOut(art.widthCM, art.heightCM, null, null, null);
-        this.paper.setCopybook(art.copybook ?? null);
-        this.loaded = true;
-        this.hooks.invalidate();
-        dlog('降级铺纸成功 · 空纸已出，原版渲染恢复');
-        if (b) b.loadRecovered = true;
-      } catch (e2) {
-        dlog('降级铺纸也失败 ' + String(e2).slice(0, 160));
-      }
+      const art = desk.artwork;
+      // 参数是原版 paper.layOut 的公开签名，不碰任何私有字段。
+      desk.paper.layOut(art.widthCM, art.heightCM, null, null, null);
+      desk.paper.setCopybook(art.copybook ?? null);
+      desk.loaded = true;
+      desk.hooks.invalidate();
+      dlog('降级铺纸成功 · 空纸已出');
+      if (b) b.loadRecovered = true;
+    } catch (e2) {
+      dlog('降级铺纸也失败 ' + String(e2).slice(0, 200));
     }
+  };
+
+  proto.load = function (this: any, ...args: any[]) {
+    let timer = 0;
+    const timeout = new Promise<void>((resolve) => {
+      timer = window.setTimeout(() => resolve(), 5000);
+    });
+    const real = (async () => {
+      try {
+        return await orig.apply(this, args);
+      } catch (e) {
+        recordJsError(e, 'desk.load');
+        recover(this, 'reject: ' + String((e as any)?.message || e));
+      }
+    })();
+    return Promise.race([
+      real,
+      timeout.then(() => {
+        if (!this.loaded) recover(this, '5s 未返回（await 卡住）');
+      }),
+    ]).finally(() => window.clearTimeout(timer));
   };
 }
 
