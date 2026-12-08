@@ -59,6 +59,7 @@ export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay
     <div class="ha-head" title="拖标题栏可挪到任意空白处（收起后也能拖），位置会记住；点「换」＝换字 + 铺一张干净新纸">
       <b>练字外挂</b>
       <button class="ha-icon" id="ha-reset" title="放回默认空白位置">↺ 归位</button>
+      <button class="ha-icon" id="ha-reload" title="画布全黑时点这里重新加载">⟳ 重载</button>
       <span id="ha-toggle">收起 ▾</span>
     </div>
     <div class="ha-body">
@@ -199,24 +200,33 @@ export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay
   const started = performance.now();
   const updateStatus = () => {
     const b = (window as any).__hanmoBoot as
-      | { phase: string; error: string; storage: string; webgl2: boolean | null }
+      | { phase: string; error: string; storage: string; webgl2: boolean | null;
+          frames: number; buffer: string; contextLost: boolean; embedded: boolean }
       | undefined;
     if (!b) return;
-    const store = b.storage === 'memory' ? '内存存储（本次会话有效）'
-      : b.storage === 'native' ? '原生存储' : '存储初始化中';
-    const gl = b.webgl2 === false ? ' · WebGL2 不可用' : '';
+    const store = b.storage === 'memory' ? '内存存储' : b.storage === 'native' ? '原生存储' : '存储初始化中';
+    const detail = `帧${b.frames} · ${b.buffer}${b.webgl2 === false ? ' · 无WebGL2' : ''}${b.contextLost ? ' · 上下文丢失' : ''}`;
     let text: string;
     let bad = false;
-    if (b.phase === 'ok') {
-      text = `原版已启动 · ${store}${gl}`;
-    } else if (b.phase === 'failed') {
-      text = `原版未启动：${b.error || '未知错误'} · ${store}${gl}`;
+    if (b.contextLost) {
+      text = `画布已黑：WebGL 上下文丢失，正在自动重载… · ${detail}`;
       bad = true;
+    } else if (b.phase === 'failed') {
+      text = `原版未启动：${b.error || '未知错误'} · ${detail}`;
+      bad = true;
+    } else if (b.phase === 'ok' && b.frames < 3) {
+      text = `已启动但主循环没跑（帧${b.frames}）· ${detail} · 建议用 Safari 打开`;
+      bad = true;
+    } else if (b.phase === 'ok' && b.buffer === '0×0') {
+      text = `画布尺寸 0×0 · ${store} · 建议用 Safari 打开`;
+      bad = true;
+    } else if (b.phase === 'ok') {
+      text = `原版已启动 · ${store} · ${detail}${b.embedded ? ' · 非Safari环境' : ''}`;
     } else if (performance.now() - started > 6000) {
-      text = `原版仍在加载… · ${store}${gl}（若一直如此请截图给我）`;
+      text = `原版仍在加载… · ${store} · ${detail}`;
       bad = true;
     } else {
-      text = `原版启动中 · ${store}${gl}`;
+      text = `原版启动中 · ${store} · ${detail}`;
     }
     if (statusEl.textContent !== text) {
       statusEl.textContent = text;
@@ -226,6 +236,11 @@ export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay
   };
   updateStatus();
   window.setInterval(updateStatus, 1000);
+
+  $<HTMLButtonElement>('ha-reload').addEventListener('click', (e) => {
+    e.stopPropagation();
+    location.reload();
+  });
 
   refresh();
   return { refresh };

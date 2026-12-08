@@ -1,4 +1,4 @@
-import { bootFailed } from './addons/boot'; // 启动兜底：IndexedDB / 老 Safari，必须最先求值
+import { bootFailed, reportCanvas } from './addons/boot'; // 启动兜底：IndexedDB / 老 Safari，必须最先求值
 import './compat'; // iPad 第五代 / iPadOS 16 Safari 兼容层（独立目录，升级友好）
 import { App } from './app';
 import { setupEmbed } from './embed';
@@ -11,6 +11,8 @@ document.body.appendChild(canvas);
 setupEmbed(canvas);
 try {
   new App(canvas);
+  // 只读诊断：不新建 context，不调用 loseContext
+  window.setTimeout(() => reportCanvas(canvas), 1200);
 } catch (e) {
   bootFailed(e);
   canvas.remove();

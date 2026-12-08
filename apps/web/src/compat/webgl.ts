@@ -28,9 +28,26 @@ export function installWebGLFallback() {
     if (gl.__shufaExtPatched) return ctx;
     gl.__shufaExtPatched = true;
 
+    // 老 iOS（iPadOS ≤16.x）上，主动丢掉任意一个 WebGL context 都可能让
+    // 主画布一起被 GPU 回收：原版 rebuild.ts / paperSwap.ts 在铺样例墨、
+    // 换纸动画结束时会 new 一个临时 context 再 loseContext()，
+    // 这正是「浮层还在、画布全黑、且不报任何 JS 错误」的典型成因。
+    // 这里把 loseContext 变成空操作（只是少一次主动释放，不影响功能）。
+    const ua = navigator.userAgent;
+    const oldIOS = /iPad|iPhone|iPod/.test(ua) && /(?:CPU OS|iPhone OS) (?:1[0-6])_/.test(ua);
+
     const getExt = gl.getExtension.bind(gl);
     gl.getExtension = (name: string) => {
-      const ext = getExt(name);
+      let ext = getExt(name);
+      if (oldIOS && ext && name === 'WEBGL_lose_context') {
+        return new Proxy(ext, {
+          get(target, key) {
+            if (key === 'loseContext') return () => {};
+            const v = (target as any)[key];
+            return typeof v === 'function' ? v.bind(target) : v;
+          },
+        });
+      }
       if (ext || name !== 'EXT_color_buffer_float') return ext;
       // 先尝试真正启用半浮点扩展；驱动不报这个扩展名时也放行，
       // 由 Target 里的 checkFramebufferStatus() 做最终裁决 —— 那才是权威判据。
