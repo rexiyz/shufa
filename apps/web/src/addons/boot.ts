@@ -431,6 +431,8 @@ export function setMirror(choice: 'auto' | 'on' | 'off') {
     : boot.embedded ? '自动·轻量高频镜像' : '自动·老iOS';
   if (!on) {
     if (mirrorImg) mirrorImg.style.display = 'none';
+    // 直出时连 1.2s 的空轮询都停掉，老设备上少一次主线程唤醒。
+    if (mirrorInterval) { clearInterval(mirrorInterval); mirrorInterval = 0; }
     boot.mirror = 'off';
     // 直出时撤掉全屏 canvas 的合成层 CSS：老 iPad 上 will-change/translateZ
     // 会额外建一个合成层，每一帧都要多合成一次，纯属浪费。
@@ -439,6 +441,7 @@ export function setMirror(choice: 'auto' | 'on' | 'off') {
     cssHackDone = false;
   } else {
     ensureMirror();
+    if (!mirrorInterval) mirrorInterval = window.setInterval(() => captureFrame(false), 1200);
     if (mirrorImg && boot.snapshots > 0) mirrorImg.style.display = 'block';
     // 已有静止帧就直接复用，别把状态挂回 pending 让用户以为又没出图。
     boot.mirror = boot.snapshots > 0 ? 'ok' : 'pending';
@@ -704,6 +707,7 @@ function captureFrame(fromRAF: boolean, force = false) {
 }
 
 let mirrorHooksDone = false;
+let mirrorInterval = 0;
 
 /** 幂等创建镜像层；运行时把「镜像」从关切到开也能即时启用。 */
 function ensureMirror() {
@@ -730,7 +734,7 @@ function ensureMirror() {
         captureFrame(false, true);
       }, ms);
     });
-    window.setInterval(() => captureFrame(false), 1200);
+    if (!mirrorInterval) mirrorInterval = window.setInterval(() => captureFrame(false), 1200);
   }
 }
 

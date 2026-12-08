@@ -196,6 +196,7 @@ export function formatText(d: Diag = collect()): string {
     L('JS异常', num(b.jsError) === '—' || !b.jsError ? '未捕获到' : String(b.jsError)),
     L('渲染判定', num(b.mirrorError) ),
     L('纹理上传', b.texSafe ? `禁Offscreen=${b.texSafe.offscreenDisabled} 转换=${b.texSafe.converted} 兜底=${b.texSafe.fallbacks}` : '未统计'),
+    L('纸面限流', b.paperPerf ? `step=${(1/b.paperPerf.stepDT).toFixed(0)}Hz 干燥${b.paperPerf.dryingTime.toFixed(1)}s 湿区≤${b.paperPerf.maxWetRects} 存${b.paperPerf.autosaveMs/1000}s` : '未启用（新设备）'),
     L('load', `失败=${num(b.loadFailed)} 降级=${num(b.loadRecovered)}`),
     L('宿主特征', d.hostHints),
     '— 最近事件 —',

@@ -55,7 +55,7 @@ export function applyFullInk(desk: Desk) {
     const id = window.setInterval(() => {
       if (desk.disposed) { clearInterval(id); (desk as any)[TIMER] = 0; return; }
       if (state.fullInk) brush.load = state.inkLevel;
-    }, 1000);
+    }, 2000);
     (desk as any)[TIMER] = id;
   }
 

@@ -11,6 +11,18 @@
 > 需要让新设备也能看到效果时，改 `main` 的外挂即可，不要把本分支的代码 cherry-pick 回去。
 > 两份预览也分开：`hanmo-addons.html`（main，新设备用）/ `hanmo-ipad5.html`（本分支，iPad5 与内嵌预览用）。
 
+## 2026-12-09 十一次修复：写几笔后变慢（洇墨湿区累积）
+
+根因在 `packages/render/src/paper.ts`：每笔 `markLive` 把周围 tile 标活
+13.4~90 秒，`simulate()` 每帧按 `stepDT=1/240` 跑最多 8 步，每步对
+`wetRects` 里每个矩形一次 shader draw → 笔画越多每帧 draw call 线性增长。
+
+新增 `addons/paper-perf.ts`（运行时包装，原版不改）：`stepDT`→1/120、
+`dryingTime`→≤6.5s、每帧最多 3 步、`wetRects` 按行合并成 ≤3 组；
+autosave 10s→25s，状态行不再每秒强制同步布局。
+验证：6 笔后 draw call 稳定 55/秒不再增长，全程 0 读回/编码/异常，
+新设备 `paperPerf=null`。详见 `addons/README.md`「十一次修复」。
+
 ## 2026-12-09 十次修复：切笔 / 换字卡顿（默认改直出）
 
 真机反馈「切换毛笔、换字比新 iPhone 卡」，同机装画图软件却流畅 → 不是硬件。

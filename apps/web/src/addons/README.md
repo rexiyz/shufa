@@ -8,6 +8,53 @@
 - **换**：浮层「换」＝换一个常用字 **+ 铺一张干净的新纸**（复用原版换纸动画，清掉上一张墨迹）。
 - 满墨、随机常用字半透明临摹、浮层可拖动等保持原样。
 
+## 2026-12-09 十一次修复：「一开始快，写几笔又慢」——洇墨湿区累积
+
+上一轮拆掉五层开销后初始很快，但真机反馈**写几笔之后逐渐变慢**。
+这不是残留的 DOM 开销，是**原版洇墨物理模拟随笔画线性累积**：
+
+```
+每落一笔 → applyStamps() → markLive(box, now + dryingTime)
+  → 笔周围的 tile 变成「活」，默认活 13.4 秒（上限 90 秒）
+  → simulate() 每帧按 stepDT = 1/240 追物理步（60fps 下 4 步/帧，
+    掉帧时最多 8 步/帧），**每一步**都对 wetRects 里每个矩形
+    做一次全屏 shader draw（scissor 限制）
+  → 笔画越多 → 活 tile 越多 / wetRects 越多 → 每帧 draw call 线性增长，
+    而且抬笔后还要持续跑十几秒
+```
+
+诊断脚本实测：第 1 笔后 `live=36`、第 3 笔 `live=56`、wetRects 4→7，
+每秒 draw call 在 0~150 之间剧烈波动，帧数只有约 20fps。
+A9 上 draw call 的 CPU/driver 开销远大于像素填充，所以「越写越卡」。
+
+**新增 `addons/paper-perf.ts`（独立文件，运行时包装，原版一行未改）**，
+由 `onDesk()` 调用，只对老 iPad / 内嵌 webview 生效：
+
+| 项 | 原版 | 老设备 | 效果 |
+|---|---|---|---|
+| `stepDT` | 1/240 | 1/120 | 60fps 下 4 步/帧 → 2 步，draw call 减半（simClock 仍按真实 dt 累加，物理总时间守恒） |
+| `dryingTime` | 13.4~90s | ≤6.5s | 活 tile 更快释放，不再跨笔画累积 |
+| `simulate(dt)` | `min(dt,0.05)`，最多 8 步 | 夹到 `3×stepDT` | 掉帧时不「越慢越追步、越追越慢」 |
+| `wetRects` | 4~7 个 | 按行合并成 ≤3 组 | 减少每步 draw call，保留局部性、不扩成整张纸 |
+
+附带：`autosave` 10s → 25s（`save()` 会 readHalves 整张 RGBA16F +
+离屏重绘缩略图 + gzip + IndexedDB，停笔后触发一次就是明显卡顿；
+关页面/切后台时原版 visibilitychange 仍立即保存，数据不丢）；
+状态行文本变化不再调 `place()`（原每秒一次强制同步布局）、定时器 1000→1500ms；
+满墨兜底 1000→2000ms；镜像关闭时清掉 1.2s 空轮询。
+诊断面板新增「纸面限流」行：`step=120Hz 干燥6.5s 湿区≤3 存25s`。
+
+**⚠️ 没动的**：`InkRecording`（书写回放数据）、`undoStack`、
+每笔 `beginUndoStep` 的整张 wet/dry 快照 —— 这些是原版功能，
+裁剪会破坏回放/撤销，只靠延后 autosave 降低其触发频率。
+
+**验证**（真机 UA，计数器挂 `drawArrays` / `readPixels` / `toDataURL` / `toBlob`）：
+- 连续 6 笔：每秒 draw call `135→103→44→55→55→55`，**第 3 笔后完全平坦**；
+  `live` 稳定 36~43 不再增长、`wetRects` 恒 3（旧版 36~56 / 4~7 且波动）
+- 全程 `readPixels 0 / toDataURL 0 / toBlob 0`，0 JS 异常，画面与墨迹完整
+- 新 iPhone UA：`paperPerf=null`（不启用限流）；`main` 干净版 0 异常、无此模块
+- 镜像三态切换仍即时出图（`mirror=ok`、快照 2、0 异常）
+
 ## 2026-12-09 十次修复：「切笔 / 换字比新 iPhone 卡」——五层额外开销
 
 真机反馈：能写字了，但**切换毛笔、换字**明显卡顿，而同一台 iPad 装画图软件很流畅。

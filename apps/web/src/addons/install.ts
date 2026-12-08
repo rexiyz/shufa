@@ -18,6 +18,7 @@ import { mountOverlay } from './overlay';
 import { state, saveState } from './state';
 import { installDefaults, steadyState } from './defaults';
 import { bootReady, recordJsError, isLowPowerDevice } from './boot';
+import { applyPaperPerf } from './paper-perf';
 import { dlog } from './diagnostics';
 
 type Desk = any;
@@ -111,6 +112,8 @@ function onDesk(desk: Desk) {
     saveState();
     overlay?.refresh();
   }
+  // 老 iPad 的洇墨物理模拟随笔画累积变慢，书桌一打开就装上限流
+  applyPaperPerf(desk);
   // 满墨不必等纸铺好
   applyFullInk(desk);
   afterLoaded(desk);

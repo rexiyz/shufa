@@ -402,14 +402,15 @@ export function mountOverlay(
     if (statusEl.textContent !== text) {
       statusEl.textContent = text;
       statusEl.classList.toggle('ha-bad', bad);
-      place();
+      // 不要 place()：状态行含帧数、每秒都在变，place() 读 offsetWidth/
+      // offsetHeight 会强制同步布局。位置只在拖动/展开/resize 时重算。
     }
   };
-  // 恢复上次的镜像策略（默认 auto：书写时 WebGL 实时直出，最跟手）。
+  // 恢复上次的镜像策略（默认「关」＝ WebGL 直出，最跟手）。
   setMirror(state.mirror);
   $<HTMLButtonElement>('ha-mirror').addEventListener('click', (e) => {
     e.stopPropagation();
-    const order: ('auto' | 'on' | 'off')[] = ['auto', 'off', 'on'];
+    const order: ('auto' | 'on' | 'off')[] = ['off', 'auto', 'on'];
     state.mirror = order[(order.indexOf(state.mirror) + 1) % order.length];
     saveState();
     refresh();
@@ -424,7 +425,7 @@ export function mountOverlay(
   });
 
   updateStatus();
-  window.setInterval(updateStatus, 1000);
+  window.setInterval(updateStatus, 1500);
 
   $<HTMLButtonElement>('ha-reload').addEventListener('click', (e) => {
     e.stopPropagation();
