@@ -32,6 +32,12 @@ const KEY = 'hanmo.addons.v2';
 const OLD_KEY = 'hanmo.addons.v1';
 /** 布局版本：默认位置从「居中压住纸」改为「靠左半透明」，老位置迁移一次。 */
 const LAYOUT_KEY = 'hanmo.addons.layout.v3';
+/**
+ * 性能版本：texImage2D 根因修好后 WebGL 画布本来就正常显示，
+ * DOM 镜像（读回 + JPEG 编码）纯属多余，默认改为「关＝直出」。
+ * 老用户存的 auto/on 在这里一次性归零；之后完全尊重用户选择。
+ */
+const MIRROR_KEY = 'hanmo.addons.mirror.v2';
 
 const defaults: AddonState = {
   fullInk: true,
@@ -43,7 +49,7 @@ const defaults: AddonState = {
   autoNew: true,
   open: true,
   pos: null,
-  mirror: 'auto',
+  mirror: 'off', // 直出：零读回、零编码，老设备上最跟手
 };
 
 export const state: AddonState = (() => {
@@ -59,6 +65,10 @@ export const state: AddonState = (() => {
     if (!localStorage.getItem(LAYOUT_KEY)) {
       next.pos = null;
       localStorage.setItem(LAYOUT_KEY, '1');
+    }
+    if (!localStorage.getItem(MIRROR_KEY)) {
+      next.mirror = 'off';
+      localStorage.setItem(MIRROR_KEY, '1');
     }
     return next;
   } catch {

@@ -17,7 +17,7 @@ import { randomCommonChar } from './common-chars';
 import { mountOverlay } from './overlay';
 import { state, saveState } from './state';
 import { installDefaults, steadyState } from './defaults';
-import { bootReady, recordJsError } from './boot';
+import { bootReady, recordJsError, isLowPowerDevice } from './boot';
 import { dlog } from './diagnostics';
 
 type Desk = any;
@@ -132,11 +132,21 @@ export function nextCharWithNewSheet() {
 
   const desk = liveDesk();
   if (desk && !desk.disposed) {
-    try {
-      desk.changeSheet(() => desk.paper.clearSheet());
-    } catch {
-      // 上游若改了私有方法名，退化为直接清纸，功能不丢。
-      try { desk.paper.clearSheet(); } catch { /* 播放中不允许清，忽略 */ }
+    // 原版 changeSheet 的揉纸动画会先 snapshot() 两次：每次都离屏重绘整张纸
+    // 再 gl.readPixels 读回（真机计数 736×544 ×2）。A9 上这一步就是「换字卡一下」
+    // 的主要来源。老 iPad / 内嵌 webview 直接清墨层，效果一样、瞬间完成。
+    // 新设备与 main 分支仍保留原版揉纸动画。
+    if (isLowPowerDevice()) {
+      try { desk.paper.clearSheet(); }
+      catch { /* 播放中不允许清，忽略 */ }
+      dlog('换字 · 老设备快路径（跳过揉纸动画）');
+    } else {
+      try {
+        desk.changeSheet(() => desk.paper.clearSheet());
+      } catch {
+        // 上游若改了私有方法名，退化为直接清纸，功能不丢。
+        try { desk.paper.clearSheet(); } catch { /* 播放中不允许清，忽略 */ }
+      }
     }
   }
   applyAll();

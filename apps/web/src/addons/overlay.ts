@@ -13,9 +13,11 @@ import { steadyState } from './defaults';
 const CSS = `
 #hanmo-addons{position:fixed;left:12px;top:76px;z-index:40;width:min(420px,92vw);
   font:12px/1.5 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:#ece7dc;
-  /* 半透明：默认展开时纸上的临摹字仍能透出来，不再「挡住原版设计」 */
-  background:rgba(24,22,19,.58);border:1px solid #4a4338;border-radius:12px;
-  box-shadow:0 6px 24px rgba(0,0,0,.38);backdrop-filter:blur(12px);overflow:hidden;
+  /* 不用 backdrop-filter：A9 / WebKit16 上这块毛玻璃盖在实时 WebGL 画布上，
+     画布每变一帧都要重算整块模糊，是老 iPad 最典型的掉帧来源。
+     改成不透明纯色，视觉几乎一样，合成开销归零。 */
+  background:#181613;border:1px solid #4a4338;border-radius:12px;
+  box-shadow:0 6px 24px rgba(0,0,0,.38);overflow:hidden;
   touch-action:none;user-select:none;-webkit-user-select:none}
 #hanmo-addons *{box-sizing:border-box}
 #hanmo-addons.ha-dragging{background:rgba(24,22,19,.7);box-shadow:0 10px 34px rgba(0,0,0,.55)}
@@ -232,6 +234,12 @@ export function mountOverlay(
   };
 
   const changed = () => { saveState(); refresh(); onChange(); };
+  /**
+   * 滑杆 input 每帧都来一次。旧版走 changed() → refresh() → place()，
+   * place() 读 offsetWidth/offsetHeight 会强制同步布局，A9 上拖一下就掉帧。
+   * 这里只改对应数值文本 + 应用外挂，不做全量重排。
+   */
+  const lightChanged = (paint: () => void) => { paint(); saveState(); onChange(); };
 
   // 标题栏：轻点 = 展开/收起，拖动 = 挪位置（收起状态同样可拖）。
   let drag: { id: number; sx: number; sy: number; ox: number; oy: number; moved: boolean } | null = null;
@@ -272,9 +280,15 @@ export function mountOverlay(
   head.addEventListener('click', e => e.stopPropagation());
 
   $<HTMLInputElement>('ha-fullink').addEventListener('change', e => { state.fullInk = (e.target as HTMLInputElement).checked; changed(); });
-  $<HTMLInputElement>('ha-ink').addEventListener('input', e => { state.inkLevel = +(e.target as HTMLInputElement).value; changed(); });
+  $<HTMLInputElement>('ha-ink').addEventListener('input', e => {
+    state.inkLevel = +(e.target as HTMLInputElement).value;
+    lightChanged(() => { $<HTMLElement>('ha-ink-v').textContent = Math.round(state.inkLevel * 100) + '%'; });
+  });
   $<HTMLInputElement>('ha-cb').addEventListener('change', e => { state.copybook = (e.target as HTMLInputElement).checked; changed(); });
-  $<HTMLInputElement>('ha-op').addEventListener('input', e => { state.opacity = +(e.target as HTMLInputElement).value; changed(); });
+  $<HTMLInputElement>('ha-op').addEventListener('input', e => {
+    state.opacity = +(e.target as HTMLInputElement).value;
+    lightChanged(() => { $<HTMLElement>('ha-op-v').textContent = Math.round(state.opacity * 100) + '%'; });
+  });
   $<HTMLSelectElement>('ha-density').addEventListener('change', e => { state.density = +(e.target as HTMLSelectElement).value; changed(); });
   $<HTMLInputElement>('ha-auto').addEventListener('change', e => { state.autoNew = (e.target as HTMLInputElement).checked; changed(); });
   $<HTMLButtonElement>('ha-next').addEventListener('click', () => {

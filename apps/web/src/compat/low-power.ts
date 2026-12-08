@@ -24,11 +24,11 @@ export function installLowPowerMode() {
     }
   }
 
-  // iOS Safari 16 需要 -webkit- 前缀才认 backdrop-filter（练字外挂的浮层）。
-  // 这条对所有浏览器都无害，始终加。
+  // 注意：这里以前会强制给浮层加 backdrop-filter:blur(12px)。
+  // 在 A9 / WebKit16 上，这块毛玻璃盖在实时 WebGL 画布上，画布每变一帧
+  // 都要重算整块模糊 —— 用户反馈「切笔、换字都比新 iPhone 卡」的主因之一。
+  // 浮层已改用不透明纯色背景，这里只保留 fatal 页的选区设置。
   const style = document.createElement('style');
-  style.textContent =
-    '#hanmo-addons{-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}' +
-    '.fatal{-webkit-user-select:none;user-select:none}';
+  style.textContent = '.fatal{-webkit-user-select:none;user-select:none}';
   document.head.appendChild(style);
 }

@@ -23,17 +23,13 @@ export function installWebGLFallback() {
   const originalGetContext = proto.getContext;
   const ua = navigator.userAgent;
   const oldIOS = /iPad|iPhone|iPod/.test(ua) && /(?:CPU OS|iPhone OS) (?:1[0-6])_/.test(ua);
-  // 内嵌 webview **和老 iOS Safari** 都需要 DOM 镜像（真机截图证明 Safari 也黑）：
-  // 保留 drawing buffer，rAF 回调内的 toDataURL / drawImage / readPixels
-  // 才能拿到刚画好的一帧。新设备 / 桌面浏览器完全不变。
-  const b = (globalThis as any).__hanmoBoot;
-  const keepBuffer = !!(b && (b.embedded || b.oldIOS)) || oldIOS;
 
   proto.getContext = function (type: string, attrs?: unknown) {
-    const options = type === 'webgl2' && keepBuffer
-      ? { ...(attrs as object), preserveDrawingBuffer: true }
-      : attrs;
-    const ctx = originalGetContext.call(this, type, options);
+    // ⚠️ 不要动 preserveDrawingBuffer：原版 gfx/compositor.ts 自己传 true。
+    // 曾试着在直出时改成 false 省一份缓冲，结果 A9 / WebKit16 上按需渲染的
+    // 画布直接黑掉（只有浮层和底部工具栏幸存）—— 关掉后合成完缓冲即被清空，
+    // 而原版并不是每帧都重画。这块「优化」是真回归，已撤销。
+    const ctx = originalGetContext.call(this, type, attrs);
     if (type !== 'webgl2' || !ctx) return ctx;
     const gl = ctx as any;
     if (gl.__shufaExtPatched) return ctx;

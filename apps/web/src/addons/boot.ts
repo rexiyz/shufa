@@ -87,7 +87,7 @@ const boot: BootState = {
   jsError: '',
   jsWhere: '',
   mirrorError: '',
-  mirrorChoice: 'auto',
+  mirrorChoice: 'off', // 与 state 默认一致：直出
   writing: false,
 };
 
@@ -418,6 +418,11 @@ function mirrorEnabled(): boolean {
   return boot.embedded || boot.oldIOS;
 }
 
+/** 老 iPad / 内嵌 webview：这些设备上跳过换纸揉纸动画等重活。 */
+export function isLowPowerDevice(): boolean {
+  return boot.oldIOS || boot.embedded;
+}
+
 /** 浮层「镜像」按钮调用，即时生效，不用重载。 */
 export function setMirror(choice: 'auto' | 'on' | 'off') {
   boot.mirrorChoice = choice;
@@ -427,6 +432,11 @@ export function setMirror(choice: 'auto' | 'on' | 'off') {
   if (!on) {
     if (mirrorImg) mirrorImg.style.display = 'none';
     boot.mirror = 'off';
+    // 直出时撤掉全屏 canvas 的合成层 CSS：老 iPad 上 will-change/translateZ
+    // 会额外建一个合成层，每一帧都要多合成一次，纯属浪费。
+    const hack = document.getElementById('ha-gl-composite-hack');
+    if (hack) hack.remove();
+    cssHackDone = false;
   } else {
     ensureMirror();
     if (mirrorImg && boot.snapshots > 0) mirrorImg.style.display = 'block';
@@ -436,6 +446,7 @@ export function setMirror(choice: 'auto' | 'on' | 'off') {
     [30, 260, 720].forEach((ms) => window.setTimeout(() => captureFrame(false, true), ms));
   }
   dlog(`镜像策略 → ${choice} · ${boot.mirrorMode}`);
+  // 原版一直用 preserveDrawingBuffer:true，镜像随时可以读回，无需重载。
 }
 
 function glOf(canvas: HTMLCanvasElement | null): WebGL2RenderingContext | null {
@@ -779,7 +790,9 @@ function watchWriting() {
     return !!el && el.tagName === 'CANVAS' && el.classList.contains('stage');
   };
   const down = (e: PointerEvent) => {
-    if (!onCanvas(e) || boot.writing) return;
+    // 原版所有 UI（含笔架、切换毛笔）都画在 canvas 里。直出模式下
+    // 绝不能把「点笔」误判成写字去开高频镜像 —— 这正是切笔也卡的原因。
+    if (!mirrorEnabled() || !onCanvas(e) || boot.writing) return;
     boot.writing = true;
     window.clearTimeout(writeEndTimer);
     window.clearTimeout(recoveryTimer);
