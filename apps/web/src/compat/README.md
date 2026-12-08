@@ -1,5 +1,16 @@
 # 兼容分支 `ipad5-compat` · 升级指南
 
+> ## ⛔ 不要再把这个目录同步到 `main`
+>
+> 2026-12-08 曾把整个 `compat/` + 启动兜底 + DOM 帧镜像合并进 `main`，
+> 结果本来流畅的新 iPhone / iPad 被每帧 `readPixels` 与全屏 JPEG 编码拖到明显卡顿。
+> 已撤销（`main` 的 `206caa4`）。
+>
+> **规则：`main` 永远只有「上游 + 外挂」，`compat/`、`addons/boot.ts`、
+> `addons/diagnostics.ts`、DOM 镜像只属于本分支。**
+> 需要让新设备也能看到效果时，改 `main` 的外挂即可，不要把本分支的代码 cherry-pick 回去。
+> 两份预览也分开：`hanmo-addons.html`（main，新设备用）/ `hanmo-ipad5.html`（本分支，iPad5 与内嵌预览用）。
+
 ## 先回答那个问题：以后拉原库最新版，会不会破坏这个分支？
 
 **不会。** 分支不会被删、不会被覆盖（我们只 push 新分支，不 force push），

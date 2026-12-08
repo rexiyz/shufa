@@ -107,6 +107,7 @@ export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay
           <label><input type="checkbox" id="ha-auto"> 换纸换字</label>
         </div>
       </div>
+      <div class="ha-status" id="ha-kernel"></div>
       <div class="ha-status" id="ha-status"></div>
     </div>`;
   document.body.appendChild(box);
@@ -280,6 +281,17 @@ export function mountOverlay(onChange: () => void, onNext?: () => void): Overlay
   }
   box.addEventListener('wheel', e => e.stopPropagation(), { passive: true });
   window.addEventListener('resize', () => place());
+
+  // 内核标识默认可见（纯字符串，零开销）：不点「⚙ 诊断」也能截图给我看是什么环境。
+  const ua = navigator.userAgent;
+  const g = (re: RegExp) => { const m = ua.match(re); return m ? m[1] : null; };
+  const os = g(/(?:CPU OS|iPhone OS|Android) ([\d_.]+)/), wk = g(/AppleWebKit\/([\d.]+)/);
+  const saf = g(/Version\/([\d.]+)/), chr = g(/(?:Chrome|CriOS)\/([\d.]+)/);
+  const dev = /iPad/.test(ua) ? 'iPad' : /iPhone|iPod/.test(ua) ? 'iPhone' : /Android/.test(ua) ? 'Android' : /Macintosh/.test(ua) ? 'Mac' : '桌面';
+  const host = /Safari/.test(ua) && !/(?:CriOS|FxiOS|EdgiOS|QQBrowser|MicroMessenger)/.test(ua) ? 'Safari' : /AppleWebKit/.test(ua) ? '内嵌WebView' : '其他内核';
+  const sys = os ? (dev === 'Android' ? ' ' : ' iOS ') + os.replace(/_/g, '.') : '';
+  $<HTMLElement>('ha-kernel').textContent =
+    `${dev}${sys} · WebKit ${wk || '—'} · ${chr ? 'Chrome ' + chr : saf ? 'Safari ' + saf : '无Version'} · ${host}`;
 
   // 启动诊断：原版画布没起来时，浮层自己把原因说出来，不再「只见外挂」。
   const statusEl = $<HTMLElement>('ha-status');
