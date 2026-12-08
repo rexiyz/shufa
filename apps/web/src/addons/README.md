@@ -46,7 +46,7 @@
 
 1. `apps/web/src/main.ts` **第一行** → `import { bootFailed } from './addons/boot';`（启动兜底，必须早于 `import { App }`）
 2. `apps/web/src/main.ts` → `import './addons/install';`
-3. `apps/web/src/main.ts` → `import './compat';`（仅 iPad5 兼容分支）
+3. `apps/web/src/main.ts` → `import './compat';`（**两个分支都带**：这样无论部署哪个分支，iPad5 都不会白屏）
 4. `packages/core/src/models.ts` → `defaultSheet()` 里 `paperID: 'sajin'`
 5. `apps/web/src/app.ts` → `store.create('试笔', 'sajin', ...)`
 

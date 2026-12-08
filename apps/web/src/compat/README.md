@@ -76,6 +76,16 @@ git rebase main                   # 同样最多是 main.ts 两行 import，保�
 真机上建议再开一次「大雪」样例：它带逐帧雪特效，A9 上仍会吃力，
 属于可预期的性能边界，不是兼容 bug。
 
+## 2026-12-08 三次调整：兼容层两个分支共用
+
+真机反馈「还是只有外挂」后确认：main 分支在 iPad5 上会因
+`EXT_color_buffer_float` 门禁直接白屏。因此 `compat/` 现在 **main 与 ipad5-compat 都带**，
+`main.ts` 两行 import 一致；这样以后从 Gitee / GitCode / Pages 默认部署任何一个分支，
+iPad5 都能起来。`ipad5-compat` 仍保留为明确的兼容快照分支。
+
+为避免影响新设备，`low-power.ts` 的 dpr 2→1 现在**只在老 iOS（iPadOS ≤16.x）
+或 `?lowpower` 时生效**；桌面 / iPadOS 17+ / Chrome 分辨率不变，`?fullfx` 可强制关闭。
+
 ## 与 main 共用的新默认（2026-12-08）
 
 本分支已 cherry-pick 了 main 上的 `31b7d06`，所以两个分支默认完全一致：
