@@ -195,6 +195,7 @@ export function formatText(d: Diag = collect()): string {
     L('启动', `${num(b.phase)} 帧${num(b.frames)} 存储${num(b.storage)}${b.error ? ' 错误:' + b.error : ''}`),
     L('JS异常', num(b.jsError) === '—' || !b.jsError ? '未捕获到' : String(b.jsError)),
     L('渲染判定', num(b.mirrorError) ),
+    L('纹理上传', b.texSafe ? `禁Offscreen=${b.texSafe.offscreenDisabled} 转换=${b.texSafe.converted} 兜底=${b.texSafe.fallbacks}` : '未统计'),
     L('load', `失败=${num(b.loadFailed)} 降级=${num(b.loadRecovered)}`),
     L('宿主特征', d.hostHints),
     '— 最近事件 —',

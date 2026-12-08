@@ -4,7 +4,7 @@
  * 这个目录是完全独立的：不 import 原版任何模块，也不被原版任何模块 import，
  * 所以上游更新时它不会被牵动；唯一需要留意的是 main.ts 里那一行 import。
  */
-import { installPolyfills } from './polyfills';
+import { installPolyfills, offscreenIsDisabled } from './polyfills';
 import { installWebGLFallback } from './webgl';
 import { installLowPowerMode } from './low-power';
 
@@ -18,6 +18,7 @@ installLowPowerMode();
   roundRect: typeof (CanvasRenderingContext2D.prototype as any).roundRect === 'function',
   uuid: typeof globalThis.crypto?.randomUUID === 'function',
   structuredClone: typeof (globalThis as any).structuredClone === 'function',
+  offscreenDisabled: offscreenIsDisabled(), // 真凶：老 WebKit 的 texImage2D 不接受 OffscreenCanvas
 };
 
 declare global {

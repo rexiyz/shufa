@@ -11,6 +11,19 @@
 > 需要让新设备也能看到效果时，改 `main` 的外挂即可，不要把本分支的代码 cherry-pick 回去。
 > 两份预览也分开：`hanmo-addons.html`（main，新设备用）/ `hanmo-ipad5.html`（本分支，iPad5 与内嵌预览用）。
 
+## 2026-12-08 八次修复：黑屏真因确定，前七轮全错
+
+真机堆栈 `texImage2D[native code] → upload → get → text → build`：
+`gfx/sprites.ts` 的 `SpriteCache` 用 OffscreenCanvas 作 2D scratch，
+而 WebKit 16 的 WebGL2 `texImage2D` **不接受 OffscreenCanvas**，抛
+`TypeError: Type error` 后 rAF 循环停摆（帧 4/9、画布 0 像素）。
+
+修复在 `compat/polyfills.ts`：本分支一律禁用 OffscreenCanvas（改用等价的
+`HTMLCanvasElement`），并新增 `texImage2D` 包装，把 ImageBitmap / ImageData
+转成普通画布，任何异常都用纯像素数组重载兜底、渲染帧不再中断。
+**原版源码一行未改**，诊断面板新增「纹理上传」计数行。
+验证：模拟老 WebKit 故障下所有上传都是 HTMLCanvasElement、0 JS 异常、像素 100%。
+
 ## 2026-12-08 七次修复：纠正误判 + 抓到可定位的堆栈
 
 四张新诊断证明上一轮「load reject」没发生（事件里没有 load 失败），

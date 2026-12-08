@@ -8,6 +8,45 @@
 - **换**：浮层「换」＝换一个常用字 **+ 铺一张干净的新纸**（复用原版换纸动画，清掉上一张墨迹）。
 - 满墨、随机常用字半透明临摹、浮层可拖动等保持原样。
 
+## 2026-12-08 八次修复：堆栈到手，真因是 `texImage2D` 不吃 OffscreenCanvas
+
+23:48–23:49 六张诊断终于给出完整堆栈（iPad 16.7.16 内嵌 WKWebView 与
+Mac Safari 16.6.2 **一字不差**）：
+
+```
+TypeError: Type error
+  texImage2D[native code]
+  upload → get → text → build / gaugeColumn      (index.html:1730)
+```
+
+`upload/get/text` 就是 `apps/web/src/gfx/sprites.ts` 的 `SpriteCache`。
+它的构造函数写的是
+`typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(1,1) : <canvas>`，
+而 **Safari / WebKit 16 的 OffscreenCanvas 2D 可用、但 WebGL2 的
+`texImage2D` 不接受 OffscreenCanvas 作 TexImageSource**，一传就抛 TypeError。
+`App.frame()` 没有兜底 → rAF 循环当场停摆 → 帧 4/7/9 卡住、画布 0 像素，
+而离屏 GPU 自检仍是红色 255,0,0,255。这解释了为什么两个完全不同的宿主都黑。
+
+旧 `guardOffscreenCanvas()` 用 `probe.getContext('2d')` 判断「2D 可用就放行」，
+恰好放过了这个坑 —— 前七轮都在渲染层瞎猜，根因其实只是一个 source 类型。
+
+**改动（只在 `ipad5-compat`，`main` 不动）：**
+
+1. `compat/polyfills.ts`：本兼容分支**一律禁用 OffscreenCanvas**，让 SpriteCache
+   的 scratch 本来就是普通 `HTMLCanvasElement`（2D 小画布，功能等价、性能无差）。
+2. 新增 `installTexImage2DFallback()`：包 `WebGL2RenderingContext.prototype.texImage2D`，
+   只拦 6 参数 DOM-source 重载。遇到 OffscreenCanvas / ImageBitmap / ImageData
+   先转普通画布；任何抛错都用 9 参数纯像素数组重载兜底（全透明贴图），
+   **保证渲染帧绝不因纹理上传中断**。原版一行未改。
+3. 诊断面板新增「纹理上传」行：`禁Offscreen / 转换 / 兜底` 三个计数。
+
+**验证**（真机 UA + 精确模拟老 WebKit 的 `texImage2D` 拒绝 OffscreenCanvas）：
+- 上传 source **全部是 `HTMLCanvasElement`**，OffscreenCanvas 上传 **0 次**，
+  `JS异常=空`、rAF 重启 0 次、2D100%/GPU100%（内嵌 WKWebView）
+- Mac 真 Safari（`mirror=off`）同样零异常、帧数持续增长到 25
+- 更极端的「所有 DOM source 都抛」：像素兜底 34 次、渲染循环不断、像素仍 100%
+- 正常环境与新 iPhone UA 回归：0 报错；`main` 干净版 `texSafe=null`（完全未受影响）
+
 ## 2026-12-08 七次修复：上一轮判断错了，真机没有 load reject
 
 23:33–23:35 四张新诊断（Mac Safari 16.6.2 ×2、iPad 16.7.16 内嵌 WKWebView ×2）
